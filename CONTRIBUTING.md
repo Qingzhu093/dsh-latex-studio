@@ -6,9 +6,10 @@
 
 ## 1. 上手阅读顺序（无上下文快速对齐）
 
-1. 先读 [`ARCHITECTURE.md`](./ARCHITECTURE.md)：全面了解项目背景、现行 `v0.4.5` 插件架构与 `v0.5.0` Companion Workbench 演进方向。
-2. 再读 [`ROADMAP.md`](./ROADMAP.md)：了解当前迭代的 6 条并行 Workstream、文件所有权边界与验收标准。
-3. 最后按你认领的 Workstream，定向阅读 [`agent_kb/`](./agent_kb/README.md) 中对应的知识库文档（尤其是 [`03_environment_and_gotchas.md`](./agent_kb/03_environment_and_gotchas.md) 与 [`04_workbench_contracts.md`](./agent_kb/04_workbench_contracts.md)）。
+1. **先读** [`agent_kb/05_task_cards.md`](./agent_kb/05_task_cards.md)：30 秒项目介绍、演示故事、名词小词典，以及六张任务卡（找到属于你的那张）。
+2. 再读 [`ARCHITECTURE.md`](./ARCHITECTURE.md) 的第 1～3 节，了解插件现有能力。
+3. 动手写代码前读 [`agent_kb/04_workbench_contracts.md`](./agent_kb/04_workbench_contracts.md)（数据格式），遇到编译/路径问题查 [`03_environment_and_gotchas.md`](./agent_kb/03_environment_and_gotchas.md)。
+4. 想知道进度与里程碑，看 [`ROADMAP.md`](./ROADMAP.md)。
 
 ---
 
@@ -17,26 +18,26 @@
 ### 2.1 分支模型
 - **`master`**：主干保护分支，任何时刻必须保持 `npm test` 与 `npm run verify:package` 全绿。**禁止直接向 `master` 强推（force-push）或提交未经自检的代码。**
 - **功能/修复分支**：从最新的 `master` 切出，命名规范如下：
-  - `feat/ws1-bridge-gateway`
-  - `feat/ws2-program-score`
-  - `feat/ws3-vto-runner`
-  - `feat/ws4-web-editor`
-  - `feat/ws5-web-viewer`
-  - `feat/ws6-perturb-demos`
+  - `feat/ws1-backend`
+  - `feat/ws2-scoring`
+  - `feat/ws3-fixer`
+  - `feat/ws4-web-left`
+  - `feat/ws5-web-right`
+  - `feat/ws6-demos`
   - `fix/<short-description>` / `docs/<short-description>`
 
 ### 2.2 Commit 信息规范（Conventional Commits）
 采用简洁明确的 Conventional Commits 格式：
 ```text
-feat(workbench): add 5-dimension Program Score calculator
-fix(compile): pass -synctex=1 when synctex option is enabled
-docs(kb): update API contract for /api/synctex response
-test(metrics): add unit tests for A5 column void fallback
+feat(workbench): add compute_score with fixed deduction rules
+fix(bridge): print a single JSON line on stdout
+docs(kb): clarify the events field in the state contract
+test(scoring): cover overfull cap and page budget cases
 ```
 
 ### 2.3 文件所有权与低冲突协作
-- 为避免多人并行开发产生大量合并冲突，请严格在 [`ROADMAP.md`](./ROADMAP.md#3-v050-并行-workstream-拆解6-条解耦工作流) 约定的个人专属文件边界内修改。
-- 如确需调整共享契约文件（如 `agent_kb/04_workbench_contracts.md` 或 `workbench/web/js/api.js`），请先开 Issue 或在 PR 中 `@maintainer` 对齐后再合并。
+- 为避免多人并行开发产生大量合并冲突，请严格在你的[任务卡](./agent_kb/05_task_cards.md)列出的文件范围内修改。
+- 如确需调整共享契约文件（如 `agent_kb/04_workbench_contracts.md` 或 `workbench/web/js/main.js`），请先开 Issue 或在 PR 中 `@maintainer` 对齐后再合并。
 
 ---
 

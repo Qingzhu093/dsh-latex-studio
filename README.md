@@ -44,10 +44,12 @@
 - ⚙️ **完整图形化配置页**：内置 `lib/client.js` 浏览器半，在 DSH 插件管理面板实时编辑 17 个 `.volatile()` 字段并热保存。
 
 ### 正在推进的下一里程碑（`v0.5.0` · Companion Workbench）
-在不破坏 `v0.4.5` 零依赖插件本体与全部 149 项单测的前提下，项目正在通过 GitHub 多人协作推进 `v0.5.0` 演进（详见 [`ARCHITECTURE.md`](./ARCHITECTURE.md) 与 [`ROADMAP.md`](./ROADMAP.md)）：
-- **DSH 伴生可视化工作台**：通过薄桥接 `bridge/bridge.mjs` 复用现有 `lib/core/*`，新增 Python FastAPI 伴生服务与零构建 Web UI，共享 `.latex-studio/` 实现 **DSH 对话实时联动 + 独立交互操作（含离线回放）** 双模式；
-- **确定性量化与学术工具融合**：引入 PaperFit 5 维确定性 `Program Score`、接回官方 Python A5 双栏空洞检测脚本，并集成 MiKTeX 内置 `synctex.exe`（页图点击 ↔ 源码双向跳行）与 `latexdiff.exe`（红删蓝增学术修订稿 PDF）；
-- **高可观测前端交互**：一屏呈现多轮 VTO 时间轴、CodeMirror 源码编辑、`diff2html` 并排补丁审阅与 `img-comparison-slider` 修复前后卷帘对比。
+在不破坏 `v0.4.5` 零依赖插件本体与全部 149 项单测的前提下，项目正在通过 GitHub 多人协作推进 `v0.5.0`：给插件配一个**能演示的网页工作台**（详见 [`ROADMAP.md`](./ROADMAP.md) 与 [`任务卡`](./agent_kb/05_task_cards.md)）：
+- **网页工作台（MVP）**：Python FastAPI 服务 + 零构建网页，通过一个很小的 `bridge/bridge.mjs` 复用现有 `lib/core/*` 的编译、页图渲染与安全检查；
+- **看得见的安全检查**：每次"修一轮"都能看到修改了哪几行（Diff）、Guard/Policy 是否拦截了偷懒写法，以及一个规则明确的质量分；
+- **前后对比与回滚**：拖动滑块对比修改前后的页图，一键回滚到任意一轮。
+
+点击页图跳源码（SyncTeX）、修订 PDF（latexdiff）、双栏空洞检测、DSH 面板联动等进阶能力保留在长期规划中。
 
 ---
 

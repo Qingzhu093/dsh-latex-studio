@@ -211,6 +211,8 @@ sequenceDiagram
 
 ## 5. 演进架构：`v0.5` Companion Workbench（伴生可视化工作台）
 
+> **范围说明（务必先读）**：本节描述的是**长期方向**。`v0.5.0` 实际只交付其中的最小可演示版本（MVP）：网页 + FastAPI + 两个命令的桥接脚本 + 预设补丁回放，**不包含**下文提到的 SyncTeX、latexdiff、A5 空洞机检、5 维评分、DSH 文件监听联动。准确的范围与任务分工以 [ROADMAP.md](./ROADMAP.md) 和 [agent_kb/05_task_cards.md](./agent_kb/05_task_cards.md) 为准，接口以 [agent_kb/04_workbench_contracts.md](./agent_kb/04_workbench_contracts.md) 为准。
+
 为了在不破坏 `dsh-latex-studio` 零依赖插件本体的前提下补齐上述四个短板，`v0.5` 引入 **Sidecar / Companion Workbench（伴生工作台）** 架构：
 
 - **插件本体（`lib/`）保持轻量纯净**：仅做两处无侵入微增强——① `compile.js` 支持可选 `-synctex=1`；② `lib/client.js` 顶部新增轻量化「Workbench 在线状态与跳转入口」卡片。原有 10 个工具、3 个技能、17 个配置项与 149 项单测完全保持向后兼容，npm 发布白名单不受污染。

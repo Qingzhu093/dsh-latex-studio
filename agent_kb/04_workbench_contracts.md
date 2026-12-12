@@ -1,172 +1,134 @@
-# 04 — `v0.5` Companion Workbench 冻结接口契约
+# 04 — `v0.5` 工作台接口契约（MVP 精简版）
 
-> **定位**：本文件是 `v0.5` 伴生可视化工作台（Python FastAPI 服务端 + 零构建 Web 前端 + Node 桥接器）并行开发的**唯一契约真源**。  
-> **协作规则**：任何字段改名或语义变更必须先提交 PR 更新本文档并通知相关 Workstream 负责人；所有前端模块均可直接基于 §2.1 的 JSON 示例进行 Mock 并行开发。
-
----
-
-## 1. Node 桥接器协议：`bridge/bridge.mjs`
-
-### 1.1 调用约定
-- 命令形态：`node bridge/bridge.mjs <command> --input-file <tmp.json>`（或从 `stdin` 读入 JSON payload，避免 Windows 命令行长度限制与引号转义问题）。
-- 输出约定：**`stdout` 只允许输出单行合法 JSON**（`{ "ok": true, "data": ... }` 或 `{ "ok": false, "error": { "code": "...", "message": "..." } }`）；调试日志一律写 `stderr`。
-
-### 1.2 支持的子命令
-
-| 子命令 | 输入 JSON 关键字段 | 调用的 `lib/core/*` 模块 | 返回 `data` 关键字段 |
-| :--- | :--- | :--- | :--- |
-| `doctor` | `{ config? }` | `env.probeEnv()` | `latex`, `poppler`, `python`, `node`, `advice[]` |
-| `compile` | `{ dir, entry?, engine?, synctex?: true, dpi?: 150, config? }` | `compile.build()` + `render.renderPages()` | `status`, `via`, `passes`, `pages`, `pdfPath`, `logPath`, `errors[]`, `overfull[]`, `missingCitations[]`, `missingRefs[]`, `renderedPages[{index, path, width, height}]` |
-| `lint` | `{ dir, entry?, bib?, tex? }` | `lint.lintProject()` + `bib.bibAction('audit')` | `findings[]`, `protected`, `missingInBib[]`, `uncited[]` |
-| `guard-policy` | `{ beforeText, afterText, baselineSnapshot? }` | `guard.verifySnapshot()` + `policy.checkPolicy()` | `guard: { ok, protectedLost, counts }`, `policy: { ok, violations[] }` |
-| `snapshot` | `{ dir, files }` | `guard.snapshot()` | `protected`, `hashes`, `at` |
-| `rollback` | `{ dir, round, workDir? }` | `state.rollback()` | `restored[]`, `manifestEntries` |
+> 前后端并行开发的**唯一约定**。字段改名或新增，先改这里并通知相关负责人。
+> 原先的"完整版"契约（SyncTeX、latexdiff、5 维评分、DSH 监听等）已随任务裁剪移出范围，见 [05_task_cards.md §6](./05_task_cards.md)。
 
 ---
 
-## 2. FastAPI HTTP API 契约（默认端口 `127.0.0.1:8765`）
+## 1. Node 桥接脚本 `bridge/bridge.mjs`（只有两个命令）
 
-静态文件挂载约定：
-- `/` → `workbench/web/index.html`
-- `/assets/*` → `workbench/web/` 下 CSS/JS
-- `/workspace-files/{projectId}/*` → 只读映射目标工程 `.latex-studio/` 下的页图 PNG 与修订 PDF（严格经过路径 containment 校验，禁止 `..` 越界）
+**铁律**：stdout 只打印**一行**合法 JSON；调试信息写 stderr。路径一律传绝对路径。
 
-### 2.1 核心状态接口：`GET /api/state?project={projectId}`
+### 1.1 `compile`
 
-前端启动、操作完成后以及轻量轮询（默认 2500ms）均读取此接口。后端通过监测 `<project>/.latex-studio/state.json` 与 `pages/` 的 `mtime` 自动感知 DSH 插件侧的外部更新。
+```text
+node bridge/bridge.mjs compile --dir <绝对路径> --entry main.tex
+```
+
+输出：
 
 ```json
 {
-  "projectId": "en_ieee_demo",
-  "projectName": "IEEE Double-Column Sample",
-  "entry": "main.tex",
-  "dshSync": {
-    "connected": true,
-    "lastExternalUpdate": "2026-12-10T11:20:00Z",
-    "source": "dsh-plugin"
-  },
-  "texContent": "\\documentclass[conference]{IEEEtran}\n...",
+  "ok": true,
+  "pageCount": 2,
+  "pages": ["D:\\...\\.latex-studio\\pages\\page-001.png", "D:\\...\\page-002.png"],
+  "errors": [],
+  "overfull": [{ "line": 31, "amountPt": 42.1 }],
+  "missingCitations": []
+}
+```
+
+内部调用：`lib/core/compile.js` 的 `build()`，`lib/core/render.js` 的 `renderPages()`。字段挑选自它们已有的返回值（见 `docs/INTERFACES.md` §2、§3、§8），桥接只做"挑选与改名"，不新增逻辑。编译失败时 `ok` 为 `false`，`errors` 里有 `{line, message}`。
+
+### 1.2 `check`
+
+```text
+node bridge/bridge.mjs check --base <R0.tex> --before <上一轮.tex> --after <候选.tex>
+```
+
+输出：
+
+```json
+{
+  "guard":  { "ok": true,  "lost": [] },
+  "policy": { "ok": false, "violations": [
+    { "id": "resizebox", "line": 34, "message": "使用了 \\resizebox 暴力缩放……", "hint": "改用 tabularx……" }
+  ]}
+}
+```
+
+内部调用：`guard.js` 的 `snapshot(base)` 与 `verifySnapshot(...)`（`lost` 来自 `protectedLost`）；`policy.js` 的 `checkPolicy(before, after)`。
+
+> 真实存在的 Policy 规则 id 只有五个：`resizebox`、`bare-vspace`、`newpage-abuse`、`tiny-font`、`scriptsize-font`。
+
+---
+
+## 2. HTTP 接口（FastAPI，默认 `127.0.0.1:8765`）
+
+| 方法 路径 | 请求 | 返回 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `GET /api/samples` | — | `[{id, name, description}]` | 列出 `demos/*/meta.json` |
+| `GET /api/state?sample=ID` | — | 状态（见下） | 没编译过则 `rounds` 为空 |
+| `POST /api/compile` | `{sample}` | 状态 | 重置并编译原稿，得到 R0 |
+| `POST /api/fix` | `{sample, mode}`，`mode` 为 `"preset"` 或 `"llm"` | 状态 | 修一轮；可能新增一轮，也可能只新增事件 |
+| `POST /api/rollback` | `{sample, round}` | 状态 | 恢复到某一轮并丢弃其后的轮次 |
+
+静态文件：`/` → `workbench/web/`；`/fixtures/mock_state.json`；`/files/<sample>/rounds/r<N>/page-001.png`。
+
+出错时统一返回 HTTP 200 以外的状态码，并带 `{"error": "中文提示"}`；前端直接把它显示给用户。
+
+### 状态对象
+
+```json
+{
+  "sample": "wide_table",
+  "pageBudget": 2,
   "currentRound": 2,
   "rounds": [
     {
       "round": 0,
-      "label": "R0 Initial",
-      "timestamp": "2026-12-10T11:15:00Z",
-      "verdict": "CONTINUE",
-      "compilePassed": true,
-      "engine": "pdflatex",
-      "via": "builtin",
-      "pageCount": 4,
-      "pageBudget": 3,
-      "pages": [
-        {
-          "index": 1,
-          "url": "/workspace-files/en_ieee_demo/.latex-studio/pages/r0/page-001.png",
-          "width": 1275,
-          "height": 1650
-        }
-      ],
-      "errors": [],
-      "overfull": [
-        { "file": "main.tex", "line": 42, "amountPt": 18.4, "text": "Overfull \\hbox (18.4pt too wide)" }
-      ],
-      "programScore": {
-        "total": 2.65,
-        "dimensions": {
-          "compile": 1.0,
-          "contentIntegrity": 1.0,
-          "referenceQuality": 0.6,
-          "pagePrecision": 0.25,
-          "semanticSimilarity": 1.0
-        },
-        "editDistanceRatio": 0.0
-      },
-      "vlmScore": {
-        "score": 2.1,
-        "mode": "pairwise",
-        "rationale": "长公式越界且右栏存在明显竖向空洞"
-      },
-      "guard": {
+      "label": "R0 原稿",
+      "tex": "\\documentclass{article}...",
+      "diff": "",
+      "compile": {
         "ok": true,
-        "protectedCounts": { "cites": 8, "labels": 5, "refs": 6, "captions": 3 },
-        "lost": []
+        "pageCount": 2,
+        "errors": [],
+        "overfull": [{ "line": 31, "amountPt": 42.1 }, { "line": 48, "amountPt": 18.4 }],
+        "missingCitations": []
       },
-      "policy": {
-        "ok": false,
-        "interceptedEvents": [
-          {
-            "id": "FORBIDDEN_RESIZEBOX",
-            "line": 58,
-            "message": "拦截到新增伪修复：表格禁止套用 \\resizebox",
-            "actionTaken": "rejected_and_retried"
-          }
-        ],
-        "violations": [
-          { "id": "FORBIDDEN_RESIZEBOX", "line": 58, "message": "表格使用 \\resizebox 压缩字号" }
+      "pages": ["/files/wide_table/rounds/r0/page-001.png", "/files/wide_table/rounds/r0/page-002.png"],
+      "score": {
+        "total": 80,
+        "items": [
+          { "name": "Overfull 溢出", "delta": -10, "detail": "第 31 行超出 42.1pt" },
+          { "name": "Overfull 溢出", "delta": -10, "detail": "第 48 行超出 18.4pt" }
         ]
       },
-      "defects": [
-        {
-          "id": "D2",
-          "category": "D",
-          "page": 2,
-          "severity": "major",
-          "status": "open",
-          "source": "deterministic",
-          "line": 42,
-          "metric": "overfull=18.4pt",
-          "summary": "长公式未断行导致右侧溢出",
-          "suggestion": "拆分为 amsmath 的 multline/align 环境"
-        },
-        {
-          "id": "A5",
-          "category": "A",
-          "page": 3,
-          "severity": "major",
-          "status": "open",
-          "source": "deterministic",
-          "line": null,
-          "metric": "void_ratio=0.342 > 0.30",
-          "summary": "右栏出现 34.2% 竖向空白空洞",
-          "suggestion": "移除强固定 [H] 或不当 \\newpage，改用 [htbp]"
-        }
-      ],
-      "unifiedDiff": "--- a/main.tex\n+++ b/main.tex\n@@ -40,3 +40,6 @@\n...",
-      "latexdiffPdfUrl": null
+      "guard":  { "ok": true, "lost": [] },
+      "policy": { "ok": true, "violations": [] },
+      "events": []
+    },
+    {
+      "round": 1,
+      "label": "R1 改用 tabularx",
+      "tex": "...",
+      "diff": "--- before\n+++ after\n@@ ...",
+      "compile": { "ok": true, "pageCount": 2, "errors": [], "overfull": [{ "line": 48, "amountPt": 18.4 }], "missingCitations": [] },
+      "pages": ["/files/wide_table/rounds/r1/page-001.png"],
+      "score": { "total": 90, "items": [{ "name": "Overfull 溢出", "delta": -10, "detail": "第 48 行超出 18.4pt" }] },
+      "guard":  { "ok": true, "lost": [] },
+      "policy": { "ok": true, "violations": [] },
+      "events": [
+        { "type": "blocked", "attempt": 1, "name": "尝试1：用 resizebox 压缩表格",
+          "reasons": [{ "kind": "policy", "id": "resizebox", "line": 34, "message": "使用了 \\resizebox 暴力缩放……" }] },
+        { "type": "accepted", "attempt": 2, "name": "尝试2：改用 tabularx" }
+      ]
     }
   ]
 }
 ```
 
-### 2.2 全部操作接口清单
+约定：
 
-| 方法与路径 | 请求 JSON | 响应关键字段 | 职责归属 |
-| :--- | :--- | :--- | :--- |
-| `GET /api/projects` | — | `{ projects: [{ id, name, path, hasState }], activeProjectId }` | WS-1 |
-| `POST /api/projects/upload` | `multipart/form-data` (`.tex` / `.bib` / `.zip`) | `{ ok, projectId, entry }` | WS-1 |
-| `POST /api/compile` | `{ projectId, texContent?, entry?, pageBudget? }` | 最新 `RoundSnapshot` | WS-1 + WS-2 |
-| `POST /api/vto/step` | `{ projectId, mode: "live" \| "demo", targetDefectId?: string }` | `{ ok, roundSnapshot, interceptedEvents[] }` | WS-3 |
-| `POST /api/rollback` | `{ projectId, round: number }` | `{ ok, restored[], state }` | WS-1 |
-| `POST /api/synctex` | `{ projectId, page: number, xRatio: number, yRatio: number }` | `{ ok, file, line, column, status?: "skipped" }` | WS-2 |
-| `POST /api/latexdiff` | `{ projectId, fromRound: number, toRound: number }` | `{ ok, pdfUrl, status?: "skipped", reason? }` | WS-2 |
-| `POST /api/perturb` | `{ projectId, defects: ("C1"\|"D2"\|"A2"\|"A5"\|"B1")[] }` | `{ ok, manifest, roundSnapshot }` | WS-6 |
-| `GET /api/doctor` | — | `{ healthy, envReport, tools: { synctex, latexdiff, opencv }, pluginConfig }` | WS-1 + WS-2 |
+- `rounds[i].round === i`；`R0` 的 `diff` 为空字符串。
+- `events` 属于**产生该轮的那次"修一轮"**；`blocked.reasons[].kind` 为 `"policy"` 或 `"guard"`。
+- 若"修一轮"全部尝试都失败，**不新增轮次**，而是把一条 `{"type":"no_candidate"}` 事件放进**当前最后一轮**的 `events`（追加在末尾）。
 
 ---
 
-## 3. 零构建前端模块契约（`workbench/web/`）
+## 3. 前端模块约定
 
-### 3.1 技术栈与 CDN 约定
-- 样式：**Tailwind CSS**（支持 `data-theme="light" | "dark"` 双主题变量）
-- 编辑器：**CodeMirror**（LaTeX 语法高亮、行号、高亮行标记）
-- 源码对比：**`rtfpessoa/diff2html`**（直接消费 `round.unifiedDiff`）
-- 视觉卷帘：**`sneas/img-comparison-slider`**（原生 Web Component，对比任意两轮 `page.url`）
-- 模块组织：原生 `<script type="module">`，无构建工具链，零 `npm build`。
-
-### 3.2 前端模块间事件总线（`js/api.js` 导出）
-为保证 WS-4（左栏与时间轴）与 WS-5（中栏、右栏与抽屉）完全解耦，模块间仅通过以下极简全局事件/方法通信：
-
-- `StudioStore.getState()` / `StudioStore.subscribe(fn)`：全局唯一响应式状态树（保存 `projectId`、`selectedRound`、`compareRound`、`state`）。
-- `StudioBus.emit('editor:jump', { line, reason })`：由 `viewer.js`（SyncTeX 点击页图）或 `panel.js`（点击带行号的缺陷卡片）触发，由 `editor.js` 监听并滚动高亮对应源码行。
-- `StudioBus.emit('round:select', { round })`：由 `timeline.js` 触发，全局同步切换源码、Diff、页图、得分与台账。
-- `StudioBus.emit('state:refresh')`：任意写操作完成后触发，重新拉取 `/api/state`。
+- 每个面板文件导出 `render(container, state, roundIndex)`，由 `main.js` 在"数据更新 / 切换轮次"时调用。
+- 加 URL 参数 `?mock=1` 时，`api.js` 的 `getState` 读取 `/fixtures/mock_state.json`。
+- 只使用原生 ES module；样式用 Tailwind CDN；第三方组件仅 `diff2html` 与 `img-comparison-slider`。
