@@ -1,0 +1,55 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath,graphicx,tabularx}
+\title{A Campus Building Energy Audit}
+\author{Layout Demonstration}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Audit design}
+A campus energy audit starts with a consistent inventory. We group the
+observations by building and record when each measurement was taken.
+Energy-management practice emphasizes documenting the baseline before
+evaluating a change \cite{iso50001}.
+
+\section{Example observations}
+Table~\ref{tab:audit} gives a small set of illustrative observations.
+The building names and measurements are fictional. Each observation
+falls in one of three reporting periods.
+
+\begin{table}[htbp]
+\centering
+\caption{Illustrative campus energy audit observations.}
+\label{tab:audit}
+\setlength{\tabcolsep}{2pt}
+\begin{tabularx}{\linewidth}{@{}lXXXXXXX@{}}
+\hline
+Building & Outer lights & Inner lights & Air flow & Room heat &
+Water heat & Plug load & Audit period \\
+\hline
+Library & Timed & Manual & All day & Lower & Low & High & Work days \\
+Lab & Timed & Timed & All day & Normal & High & High & Days off \\
+Class & Manual & Timed & Hourly & Lower & Low & Medium & Holidays \\
+\hline
+\end{tabularx}
+\end{table}
+
+\section{Illustrative cost model}
+The expression below adds the seven end-use costs and a fixed service charge.
+Each term multiplies the energy used by its unit price.
+\begin{multline*}
+C_{\mathrm{total}} = E_{\mathrm{exterior}}r_{\mathrm{exterior}} + E_{\mathrm{interior}}r_{\mathrm{interior}} + E_{\mathrm{ventilation}}r_{\mathrm{ventilation}} \\
+{}+ E_{\mathrm{rooms}}r_{\mathrm{rooms}} + E_{\mathrm{water}}r_{\mathrm{water}} + E_{\mathrm{equipment}}r_{\mathrm{equipment}} \\
+{}+ E_{\mathrm{standby}}r_{\mathrm{standby}} + C_{\mathrm{service}}
+\end{multline*}
+
+\section{Discussion}
+Weather and operating hours may explain part of the difference between
+buildings. The synthetic values here illustrate how an audit can be
+reported. The measurement protocol discusses how building-energy savings
+can be evaluated against a baseline \cite{ipmvp}.
+
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}

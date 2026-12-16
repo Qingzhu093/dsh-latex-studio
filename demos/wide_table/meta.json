@@ -1,0 +1,7 @@
+{
+  "id": "wide_table",
+  "name": "表格太宽 + 公式太长",
+  "entry": "main.tex",
+  "pageBudget": 2,
+  "description": "英文校园能耗审计样例，故意保留一张超宽表格和一个超长单行公式。"
+}

@@ -1,0 +1,20 @@
+{
+  "rounds": {
+    "1": [
+      {
+        "name": "尝试1：用 resizebox 压缩表格",
+        "file": "r1_attempt1_resizebox.tex"
+      },
+      {
+        "name": "尝试2：改用 tabularx",
+        "file": "r1_attempt2_tabularx.tex"
+      }
+    ],
+    "2": [
+      {
+        "name": "尝试1：用 multline 拆分长公式",
+        "file": "r2_attempt1_multline.tex"
+      }
+    ]
+  }
+}
