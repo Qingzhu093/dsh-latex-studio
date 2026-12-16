@@ -114,6 +114,11 @@ test('templates: resolveTemplate uses the vendored table and reports unknown ids
   const missing = resolveTemplate('no-such-template-xyz')
   assert.equal(missing.ok, false)
   assert.deepEqual(missing.known, ids)
+  for (const stdClass of ['article', 'report', 'book', 'ctexart']) {
+    const std = resolveTemplate(stdClass)
+    assert.equal(std.ok, true, 'generic template fallback missing: ' + stdClass)
+    assert.equal(std.template.column_type, 'single')
+  }
 })
 
 test('agent_roles: the role contract is read', () => {
