@@ -4,3 +4,6 @@ ui-preview.html
 tools/_p0/
 .latex-studio/
 _review-run/
+workbench/runs/
+__pycache__/
+.pytest_cache/

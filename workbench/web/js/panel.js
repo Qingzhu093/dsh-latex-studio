@@ -1,0 +1,231 @@
+/**
+ * 右侧检视栏「诊断与门禁」视图：零套娃卡片，靠 56px 衬线分数、极简元数据与校对朱红拦截实录建立焦点。
+ */
+
+import { icons } from './icons.js'
+import { renderPlainDiff } from './editor.js'
+
+function esc(str) {
+  return String(str ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+}
+
+function renderSparkline(rounds, activeIdx) {
+  if (!rounds || rounds.length < 2) return ''
+  const w = 166
+  const h = 48
+  const padX = 18
+  const padTop = 16
+  const padBottom = 6
+  const stepX = (w - padX * 2) / Math.max(1, rounds.length - 1)
+  const pts = rounds.map((r, i) => {
+    const score = Number(r.score?.total ?? 0)
+    const x = padX + i * stepX
+    const y = padTop + ((100 - Math.max(0, Math.min(100, score))) / 100) * (h - padTop - padBottom)
+    return { x, y, score, round: r.round }
+  })
+  const polyline = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')
+  const nodes = pts
+    .map((p, i) => {
+      const isCur = i === activeIdx
+      return `
+        <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${isCur ? 3.8 : 2.6}" fill="${isCur ? '#1a1a1d' : '#8c8c94'}" />
+        <text x="${p.x.toFixed(1)}" y="${(p.y - 6).toFixed(1)}" text-anchor="middle" font-size="9" font-family="JetBrains Mono, Consolas, monospace" fill="${isCur ? '#1a1a1d' : '#8c8c94'}" font-weight="${isCur ? '600' : '400'}">${p.score}</text>
+      `
+    })
+    .join('')
+  return `
+    <div class="score-spark">
+      <svg viewBox="0 0 ${w} ${h}" width="100%" height="48" role="img" aria-label="多轮得分收敛折线">
+        <polyline fill="none" stroke="#c8c4b8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" points="${polyline}" />
+        ${nodes}
+      </svg>
+    </div>
+  `
+}
+
+function extractJumpLine(detail) {
+  const m = /第\s*(\d+)\s*行/.exec(String(detail || ''))
+  return m ? Number(m[1]) : null
+}
+
+function renderEvents(events) {
+  if (!events || events.length === 0) {
+    return '<div style="font-size:12px;color:var(--ink-muted);line-height:1.65;">当前轮次尚未执行修复提案。点击右上角「修一轮」，观察门禁如何拦截违规改法并自动重试合规方案。</div>'
+  }
+  return `
+    <div class="event-stream">
+      ${events
+        .map((ev) => {
+          if (ev.type === 'blocked') {
+            const reasons = (ev.reasons || [])
+              .map(
+                (r) => `
+                <div class="event-copy">
+                  <strong class="tabular">${esc(r.kind === 'policy' ? r.id : r.id)}</strong>${r.line ? ` · 第 ${r.line} 行` : ''} — ${esc(r.message)}
+                </div>
+                ${r.hint ? `<div class="event-hint">合规指引：${esc(r.hint)}</div>` : ''}
+              `
+              )
+              .join('')
+            const diffFold = ev.diff
+              ? `<details class="event-diff-fold"><summary>查看被拦截的候选改动</summary><div style="margin-top:6px;">${renderPlainDiff(ev.diff)}</div></details>`
+              : ''
+            return `
+              <article class="event-entry blocked">
+                <div class="event-title-row">
+                  <span class="event-title-left">${icons.slash(13)}<span>${esc(ev.name || '尝试 ' + ev.attempt)}</span></span>
+                  <span class="event-verdict">BLOCKED</span>
+                </div>
+                ${reasons}
+                ${diffFold}
+              </article>
+            `
+          }
+          if (ev.type === 'accepted') {
+            return `
+              <article class="event-entry accepted">
+                <div class="event-title-row">
+                  <span class="event-title-left">${icons.check(13)}<span>${esc(ev.name || '尝试 ' + ev.attempt)}</span></span>
+                  <span class="event-verdict">PASSED</span>
+                </div>
+                <div class="event-copy">通过内容保全、反伪修复校验与本地重编译验证。</div>
+              </article>
+            `
+          }
+          return `
+            <article class="event-entry">
+              <div class="event-title-row">
+                <span class="event-title-left">${icons.alert(13)}<span>闭环结束</span></span>
+                <span class="event-verdict">DONE</span>
+              </div>
+              <div class="event-copy">${esc(ev.message || '当前已无更多预设修复轮次。')}</div>
+            </article>
+          `
+        })
+        .join('')}
+    </div>
+  `
+}
+
+export function render(container, state, roundIndex, { onJumpLine } = {}) {
+  if (!container) return
+  const rounds = state?.rounds || []
+  const round = rounds[roundIndex] || null
+  const prevRound = roundIndex > 0 ? rounds[roundIndex - 1] : null
+
+  if (!round) {
+    container.innerHTML = `
+      <div class="audit-flow">
+        <div class="quiet-empty">
+          <h3>等待建立 R0 基线</h3>
+          点击右上角「编译原稿」，系统将提取溢出诊断、冻结引用与标签基线，并计算初始排版质量分。
+        </div>
+      </div>
+    `
+    return
+  }
+
+  const total = Number(round.score?.total ?? 0)
+  const items = round.score?.items || []
+  const delta = prevRound ? total - Number(prevRound.score?.total ?? 0) : null
+  const deltaHtml =
+    delta !== null && delta !== 0
+      ? `<span class="score-delta ${delta < 0 ? 'down' : ''}">${delta > 0 ? '+' + delta : delta}</span>`
+      : ''
+
+  const guard = round.guard || { ok: true, lost: [] }
+  const policy = round.policy || { ok: true, violations: [] }
+  const blockedCount = (round.events || []).filter((e) => e.type === 'blocked').length
+  const countsText = guard.counts
+    ? `cite ${guard.counts.cites} · label ${guard.counts.labels} · ref ${guard.counts.refs} · cap ${guard.counts.captions}`
+    : '引用与标签完整'
+
+  container.innerHTML = `
+    <div class="audit-flow">
+      <!-- 1. 质量分与诊断扣分 -->
+      <section class="section-block">
+        <div class="eyebrow">
+          <span>QUALITY SCORE · R${round.round}</span>
+          <span class="tabular">${round.compile?.pageCount ?? 0} / ${state.pageBudget ?? '∞'} 页</span>
+        </div>
+
+        <div class="score-row">
+          <div class="score-figure-wrap">
+            <span class="score-figure ${total === 100 ? 'perfect' : ''}">${total}</span>
+            <span class="score-denom">/ 100</span>
+            ${deltaHtml}
+          </div>
+          ${renderSparkline(rounds, roundIndex)}
+        </div>
+
+        <div class="metric-list">
+          ${
+            items.length === 0
+              ? `<div class="metric-row static"><span class="metric-main" style="color:var(--pine);font-weight:500;">${icons.check(13)}<span>零编译错误、零版心溢出、零缺失引用</span></span><span class="tabular" style="color:var(--pine);">0</span></div>`
+              : items
+                  .map((it) => {
+                    const lineNo = extractJumpLine(it.detail)
+                    const isErr = it.name.includes('失败') || it.name.includes('丢失')
+                    return `
+                      <button class="metric-row ${lineNo ? '' : 'static'}" type="button" data-jump="${lineNo ?? ''}" title="${lineNo ? '点击定位到源码第 ' + lineNo + ' 行' : ''}">
+                        <span class="metric-main">
+                          <span class="metric-tag ${isErr ? 'err' : ''}">${esc(it.name.replace(' 溢出', ''))}</span>
+                          <span class="metric-detail">${esc(it.detail)}</span>
+                        </span>
+                        <span class="metric-delta">${it.delta}</span>
+                      </button>
+                    `
+                  })
+                  .join('')
+          }
+        </div>
+      </section>
+
+      <!-- 2. 双道硬门禁（去卡片化元数据列） -->
+      <section class="section-block">
+        <div class="eyebrow"><span>SAFETY GATES</span></div>
+        <div class="gate-strip">
+          <div class="gate-col">
+            <div class="gate-head">
+              ${icons.shield(13)}
+              <span>Guard 内容保全</span>
+              <span class="gate-status-text ${guard.ok ? '' : 'fail'}">${guard.ok ? '通过' : '拦截'}</span>
+            </div>
+            <div class="gate-meta">${guard.ok ? esc(countsText) : '丢失：' + esc((guard.lost || []).join(', '))}</div>
+          </div>
+
+          <div class="gate-col">
+            <div class="gate-head">
+              ${icons.slash(13)}
+              <span>Policy 反伪修复</span>
+              <span class="gate-status-text ${policy.ok ? '' : 'fail'}">${policy.ok ? '合规' : '违规'}</span>
+            </div>
+            <div class="gate-meta">${blockedCount > 0 ? `本轮已拦停 ${blockedCount} 次伪修复` : '新增禁用写法 0 处'}</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. 闭环拦截与修复实录 -->
+      <section class="section-block">
+        <div class="eyebrow">
+          <span>DECISION LOG</span>
+          <span class="tabular">${(round.events || []).length} 条记录</span>
+        </div>
+        ${renderEvents(round.events)}
+      </section>
+    </div>
+  `
+
+  container.querySelectorAll('[data-jump]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const lineNo = Number(btn.dataset.jump)
+      if (Number.isFinite(lineNo) && lineNo > 0 && typeof onJumpLine === 'function') {
+        onJumpLine(lineNo)
+      }
+    })
+  })
+}

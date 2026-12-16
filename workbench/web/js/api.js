@@ -1,0 +1,86 @@
+/**
+ * 前端 HTTP API 封装（WS-4）。
+ * 支持 URL 参数 `?mock=1` 脱离后端读取假数据预览界面。
+ */
+
+const isMockMode = () => new URLSearchParams(window.location.search).get('mock') === '1'
+
+async function requestJson(url, options = {}) {
+  const resp = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    ...options,
+  })
+  const text = await resp.text()
+  let data = null
+  try {
+    data = text ? JSON.parse(text) : {}
+  } catch {
+    data = { error: text || `HTTP ${resp.status}` }
+  }
+  if (!resp.ok) {
+    throw new Error(data?.error || data?.detail || `请求失败（HTTP ${resp.status}）`)
+  }
+  return data
+}
+
+export async function getSamples() {
+  if (isMockMode()) {
+    return [
+      {
+        id: 'wide_table',
+        name: '表格太宽 + 公式太长（Mock）',
+        description: '假数据预览模式',
+      },
+    ]
+  }
+  return requestJson('/api/samples')
+}
+
+export async function getState(sample) {
+  if (isMockMode()) {
+    return requestJson('/fixtures/mock_state.json')
+  }
+  return requestJson('/api/state?sample=' + encodeURIComponent(sample))
+}
+
+export async function compileSample(sample) {
+  if (isMockMode()) {
+    throw new Error('当前处于 ?mock=1 假数据模式，请去掉地址栏参数以调用真实 MiKTeX 编译。')
+  }
+  return requestJson('/api/compile', {
+    method: 'POST',
+    body: JSON.stringify({ sample }),
+  })
+}
+
+export async function fixSample(sample, mode = 'preset') {
+  if (isMockMode()) {
+    throw new Error('当前处于 ?mock=1 假数据模式，请去掉地址栏参数以执行真实修复。')
+  }
+  return requestJson('/api/fix', {
+    method: 'POST',
+    body: JSON.stringify({ sample, mode }),
+  })
+}
+
+export async function rollbackSample(sample, round) {
+  if (isMockMode()) {
+    throw new Error('当前处于 ?mock=1 假数据模式，无法写入回滚。')
+  }
+  return requestJson('/api/rollback', {
+    method: 'POST',
+    body: JSON.stringify({ sample, round }),
+  })
+}
+
+export async function getDoctor() {
+  if (isMockMode()) {
+    return {
+      ok: true,
+      latex: { isMiKTeX: true, version: 'MiKTeX (Mock)', latexmk: { usable: true, version: 'Latexmk 4.88' } },
+      poppler: { pdftoppm: 'pdftoppm.exe' },
+      templates: ['ICLR2025', 'IEEE', 'CVPR2024', 'article', 'report', 'book', 'ctexart'],
+    }
+  }
+  return requestJson('/api/doctor')
+}

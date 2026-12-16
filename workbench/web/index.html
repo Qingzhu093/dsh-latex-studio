@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>dsh-latex-studio — 视觉排版校样台</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231a1a1d'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='Georgia,serif' font-size='15' fill='%23faf9f5'%3ET%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/css/studio.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/diff2html@3.4.48/bundles/css/diff2html.min.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/img-comparison-slider@8/dist/styles.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/diff2html@3.4.48/bundles/js/diff2html.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/img-comparison-slider@8/dist/index.js"></script>
+</head>
+<body>
+  <div class="desk-shell">
+    <!-- 单行极简眉栏（固定 54px，不折行；每屏仅保留一个实心主行动按钮） -->
+    <header class="masthead">
+      <div class="masthead-left">
+        <span class="wordmark">dsh-latex-studio</span>
+        <span class="hair-sep" aria-hidden="true"></span>
+        <div class="quiet-selects">
+          <select id="sampleSelect" class="bare-select" aria-label="选择论文样例"></select>
+          <span class="dot-sep" aria-hidden="true">/</span>
+          <select id="modeSelect" class="bare-select bare-select-muted" aria-label="选择修复模式">
+            <option value="preset">预设回放</option>
+            <option value="llm">联网模型</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- 嵌入式轮次步进器，省去独立横条 -->
+      <nav id="roundTabs" class="round-stepper" aria-label="闭环轮次切换"></nav>
+
+      <div class="masthead-right">
+        <span id="statusNotice" class="live-status" role="status" aria-live="polite"></span>
+
+        <button id="btnDoctor" class="text-action" type="button" title="查看本地 MiKTeX 引擎与内置模板">
+          <span class="env-dot" id="doctorDot" aria-hidden="true"></span>
+          <span id="doctorLabel">MiKTeX</span>
+        </button>
+
+        <button id="btnSecondary" class="text-action hidden" type="button"></button>
+        <button id="btnRollback" class="text-action hidden" type="button">回滚</button>
+
+        <!-- 全屏唯一核心主行动按钮（校对朱红） -->
+        <button id="btnPrimary" class="primary-cta" type="button"></button>
+      </div>
+    </header>
+
+    <!-- 克制的报错横幅（仅出错时显现） -->
+    <div id="errorBanner" class="error-strip hidden" role="alert">
+      <span id="errorText"></span>
+      <button id="errorClose" class="icon-btn" type="button" aria-label="关闭提示"></button>
+    </div>
+
+    <!-- 主舞台：常规屏为「62% 校样台主角 + 38% 双标签检视栏」，超宽屏展开为三段式无框网格 -->
+    <main class="desk-stage" id="deskStage" data-inspector-tab="audit">
+      <!-- 超宽屏左侧独立源码列 / 常规屏并入右侧检视栏切换 -->
+      <aside id="sourcePane" class="pane-source" aria-label="LaTeX 源码与 Diff"></aside>
+
+      <!-- 绝对视觉主角：学术印刷校样台 -->
+      <section id="proofPane" class="pane-proof" aria-label="PDF 视觉校样与前后卷帘对比"></section>
+
+      <!-- 右侧精密检视栏 -->
+      <aside class="pane-inspector" aria-label="诊断、门禁与源码检视">
+        <div class="inspector-tabs" role="tablist" aria-label="检视视图切换">
+          <button class="insp-tab active" data-insp-tab="audit" role="tab" aria-selected="true" type="button">
+            <span>诊断与门禁</span>
+            <span id="tabAuditCount" class="tab-meta"></span>
+          </button>
+          <button class="insp-tab" data-insp-tab="source" role="tab" aria-selected="false" type="button">
+            <span>源码与 Diff</span>
+            <span id="tabSourceCount" class="tab-meta"></span>
+          </button>
+        </div>
+        <div id="auditPane" class="inspector-body" data-insp-panel="audit"></div>
+        <div id="sourcePaneInline" class="inspector-body hidden" data-insp-panel="source"></div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- 原生 <dialog closedby="any">：瑞士细线表风格体检与模板总览 -->
+  <dialog id="doctorDialog" class="proof-dialog" closedby="any" aria-labelledby="doctorTitle">
+    <div class="dialog-head">
+      <div>
+        <div class="eyebrow">LOCAL TOOLCHAIN &amp; TEMPLATES</div>
+        <h2 id="doctorTitle" class="dialog-title">本地编译环境与内置模板</h2>
+      </div>
+      <button id="doctorClose" class="icon-btn" type="button" aria-label="关闭弹窗"></button>
+    </div>
+    <div id="doctorBody" class="dialog-body">正在探测本机环境…</div>
+  </dialog>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

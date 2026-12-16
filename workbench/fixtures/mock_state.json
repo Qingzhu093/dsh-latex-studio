@@ -1,0 +1,121 @@
+{
+  "sample": "wide_table",
+  "name": "表格太宽 + 公式太长",
+  "description": "英文校园能耗审计样例，故意保留一张超宽表格和一个超长单行公式。",
+  "entry": "main.tex",
+  "pageBudget": 2,
+  "currentRound": 2,
+  "rounds": [
+    {
+      "round": 0,
+      "label": "R0 原稿",
+      "tex": "\\documentclass[11pt]{article}\n\\usepackage{amsmath,graphicx,tabularx}\n\\title{A Campus Building Energy Audit}\n\\begin{document}\n\\maketitle\n\\section{Example observations}\nTable~\\ref{tab:audit} illustrates observations \\cite{iso50001}.\n\\begin{table}[htbp]\n\\centering\n\\caption{Illustrative campus energy audit observations.}\n\\label{tab:audit}\n\\begin{tabular}{@{}llllllll@{}}\n\\hline\nBuilding & Outer lights & Inner lights & Air flow & Room heat & Water heat & Plug load & Audit period \\\\\n\\hline\nLibrary & Timed & Manual & All day & Lower & Low & High & Work days \\\\\n\\hline\n\\end{tabular}\n\\end{table}\n\\begin{equation*}\nC_{\\mathrm{total}} = E_{\\mathrm{exterior}}r_{\\mathrm{exterior}} + E_{\\mathrm{interior}}r_{\\mathrm{interior}} + E_{\\mathrm{ventilation}}r_{\\mathrm{ventilation}} + C_{\\mathrm{service}}\n\\end{equation*}\n\\end{document}",
+      "diff": "",
+      "compile": {
+        "ok": true,
+        "engine": "pdflatex",
+        "via": "latexmk",
+        "durationMs": 1420,
+        "renderBackend": "poppler",
+        "pageCount": 1,
+        "errors": [],
+        "overfull": [
+          { "line": 12, "amountPt": 54.2, "text": "Overfull \\hbox (54.2pt too wide)" },
+          { "line": 20, "amountPt": 38.6, "text": "Overfull \\hbox (38.6pt too wide)" }
+        ],
+        "missingCitations": []
+      },
+      "pages": [],
+      "score": {
+        "total": 80,
+        "items": [
+          { "name": "Overfull 溢出", "delta": -10, "detail": "第 12 行超出 54.2pt" },
+          { "name": "Overfull 溢出", "delta": -10, "detail": "第 20 行超出 38.6pt" }
+        ]
+      },
+      "guard": { "ok": true, "lost": [], "counts": { "cites": 2, "labels": 1, "refs": 1, "captions": 1 } },
+      "policy": { "ok": true, "violations": [] },
+      "events": []
+    },
+    {
+      "round": 1,
+      "label": "R1 改用 tabularx",
+      "tex": "\\documentclass[11pt]{article}\n\\usepackage{amsmath,graphicx,tabularx}\n\\title{A Campus Building Energy Audit}\n\\begin{document}\n\\maketitle\n\\section{Example observations}\nTable~\\ref{tab:audit} illustrates observations \\cite{iso50001}.\n\\begin{table}[htbp]\n\\centering\n\\caption{Illustrative campus energy audit observations.}\n\\label{tab:audit}\n\\setlength{\\tabcolsep}{2pt}\n\\begin{tabularx}{\\linewidth}{@{}lXXXXXXX@{}}\n\\hline\nBuilding & Outer lights & Inner lights & Air flow & Room heat & Water heat & Plug load & Audit period \\\\\n\\hline\nLibrary & Timed & Manual & All day & Lower & Low & High & Work days \\\\\n\\hline\n\\end{tabularx}\n\\end{table}\n\\begin{equation*}\nC_{\\mathrm{total}} = E_{\\mathrm{exterior}}r_{\\mathrm{exterior}} + E_{\\mathrm{interior}}r_{\\mathrm{interior}} + E_{\\mathrm{ventilation}}r_{\\mathrm{ventilation}} + C_{\\mathrm{service}}\n\\end{equation*}\n\\end{document}",
+      "diff": "--- R0\n+++ R1\n@@ -9,7 +9,8 @@\n \\caption{Illustrative campus energy audit observations.}\n \\label{tab:audit}\n-\\begin{tabular}{@{}llllllll@{}}\n+\\setlength{\\tabcolsep}{2pt}\n+\\begin{tabularx}{\\linewidth}{@{}lXXXXXXX@{}}\n \\hline\n Building & Outer lights & Inner lights & Air flow & Room heat & Water heat & Plug load & Audit period \\\\\n \\hline\n Library & Timed & Manual & All day & Lower & Low & High & Work days \\\\\n \\hline\n-\\end{tabular}\n+\\end{tabularx}\n \\end{table}\n",
+      "compile": {
+        "ok": true,
+        "engine": "pdflatex",
+        "via": "latexmk",
+        "durationMs": 980,
+        "renderBackend": "poppler",
+        "pageCount": 1,
+        "errors": [],
+        "overfull": [
+          { "line": 21, "amountPt": 38.6, "text": "Overfull \\hbox (38.6pt too wide)" }
+        ],
+        "missingCitations": []
+      },
+      "pages": [],
+      "score": {
+        "total": 90,
+        "items": [
+          { "name": "Overfull 溢出", "delta": -10, "detail": "第 21 行超出 38.6pt" }
+        ]
+      },
+      "guard": { "ok": true, "lost": [], "counts": { "cites": 2, "labels": 1, "refs": 1, "captions": 1 } },
+      "policy": { "ok": true, "violations": [] },
+      "events": [
+        {
+          "type": "blocked",
+          "attempt": 1,
+          "name": "尝试1：用 resizebox 压缩表格",
+          "source": "preset",
+          "reasons": [
+            {
+              "kind": "policy",
+              "id": "resizebox",
+              "line": 25,
+              "message": "使用了 \\resizebox 暴力缩放：会连带缩放字号，造成全篇表格字号不一致（C1）与跨模板失真（E1）。",
+              "hint": "改用 tabularx + \\textwidth 弹性 X 列；图片按 \\linewidth / \\columnwidth 设自然宽度，绝不用 \\resizebox。"
+            }
+          ]
+        },
+        {
+          "type": "accepted",
+          "attempt": 2,
+          "name": "尝试2：改用 tabularx",
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "label": "R2 用 multline 拆分长公式",
+      "tex": "\\documentclass[11pt]{article}\n\\usepackage{amsmath,graphicx,tabularx}\n\\title{A Campus Building Energy Audit}\n\\begin{document}\n\\maketitle\n\\section{Example observations}\nTable~\\ref{tab:audit} illustrates observations \\cite{iso50001}.\n\\begin{table}[htbp]\n\\centering\n\\caption{Illustrative campus energy audit observations.}\n\\label{tab:audit}\n\\setlength{\\tabcolsep}{2pt}\n\\begin{tabularx}{\\linewidth}{@{}lXXXXXXX@{}}\n\\hline\nBuilding & Outer lights & Inner lights & Air flow & Room heat & Water heat & Plug load & Audit period \\\\\n\\hline\nLibrary & Timed & Manual & All day & Lower & Low & High & Work days \\\\\n\\hline\n\\end{tabularx}\n\\end{table}\n\\begin{multline*}\nC_{\\mathrm{total}} = E_{\\mathrm{exterior}}r_{\\mathrm{exterior}} + E_{\\mathrm{interior}}r_{\\mathrm{interior}} \\\\\n{}+ E_{\\mathrm{ventilation}}r_{\\mathrm{ventilation}} + C_{\\mathrm{service}}\n\\end{multline*}\n\\end{document}",
+      "diff": "--- R1\n+++ R2\n@@ -19,3 +19,4 @@\n-\\begin{equation*}\n-C_{\\mathrm{total}} = E_{\\mathrm{exterior}}r_{\\mathrm{exterior}} + E_{\\mathrm{interior}}r_{\\mathrm{interior}} + E_{\\mathrm{ventilation}}r_{\\mathrm{ventilation}} + C_{\\mathrm{service}}\n-\\end{equation*}\n+\\begin{multline*}\n+C_{\\mathrm{total}} = E_{\\mathrm{exterior}}r_{\\mathrm{exterior}} + E_{\\mathrm{interior}}r_{\\mathrm{interior}} \\\\\n+{}+ E_{\\mathrm{ventilation}}r_{\\mathrm{ventilation}} + C_{\\mathrm{service}}\n+\\end{multline*}\n",
+      "compile": {
+        "ok": true,
+        "engine": "pdflatex",
+        "via": "latexmk",
+        "durationMs": 920,
+        "renderBackend": "poppler",
+        "pageCount": 1,
+        "errors": [],
+        "overfull": [],
+        "missingCitations": []
+      },
+      "pages": [],
+      "score": { "total": 100, "items": [] },
+      "guard": { "ok": true, "lost": [], "counts": { "cites": 2, "labels": 1, "refs": 1, "captions": 1 } },
+      "policy": { "ok": true, "violations": [] },
+      "events": [
+        {
+          "type": "accepted",
+          "attempt": 1,
+          "name": "尝试1：用 multline 拆分长公式",
+          "source": "preset"
+        }
+      ]
+    }
+  ]
+}
