@@ -1,9 +1,10 @@
 /**
- * 右侧检视栏「诊断与门禁」视图：零套娃卡片，靠 56px 衬线分数、极简元数据与校对朱红拦截实录建立焦点。
+ * 右侧独立标签「诊断与门禁」：
+ * 彻底与「DSH 对话」解耦，专注呈现质量评分、编译报错/溢出定位、Guard/Policy 安全门禁与文献体检。
  */
 
-import { icons } from './icons.js'
-import { renderPlainDiff } from './editor.js'
+import { icons } from './icons.js?v=0.7.1'
+import { renderPlainDiff } from './editor.js?v=0.7.1'
 
 function esc(str) {
   return String(str ?? '')
@@ -25,7 +26,7 @@ function renderSparkline(rounds, activeIdx) {
     const score = Number(r.score?.total ?? 0)
     const x = padX + i * stepX
     const y = padTop + ((100 - Math.max(0, Math.min(100, score))) / 100) * (h - padTop - padBottom)
-    return { x, y, score, round: r.round }
+    return { x, y, score }
   })
   const polyline = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')
   const nodes = pts
@@ -39,7 +40,7 @@ function renderSparkline(rounds, activeIdx) {
     .join('')
   return `
     <div class="score-spark">
-      <svg viewBox="0 0 ${w} ${h}" width="100%" height="48" role="img" aria-label="多轮得分收敛折线">
+      <svg viewBox="0 0 ${w} ${h}" width="100%" height="48" role="img" aria-label="版本得分变化折线">
         <polyline fill="none" stroke="#c8c4b8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" points="${polyline}" />
         ${nodes}
       </svg>
@@ -52,80 +53,45 @@ function extractJumpLine(detail) {
   return m ? Number(m[1]) : null
 }
 
-function renderEvents(events, { mode = 'dsh' } = {}) {
-  if (!events || events.length === 0) {
-    const tip =
-      mode === 'preset'
-        ? '当前为离线预设模式。点击右上角「预设修一轮」，观察门禁如何拦截违规改法并自动重试合规方案。'
-        : '点击右上角「启动 DSH 闭环」，本机 DeepSeek Harness 将直接调用插件工具链实时修版并同步刷新左栏源码与中间页图。'
-    return `<div style="font-size:12px;color:var(--ink-muted);line-height:1.65;">${tip}</div>`
-  }
+function renderGateLog(events) {
+  const blocked = (events || []).filter((e) => e.type === 'blocked')
+  if (blocked.length === 0) return ''
   return `
-    <div class="event-stream">
-      ${events
-        .map((ev) => {
-          const metaParts = []
-          if (ev.source === 'dsh') metaParts.push('DSH 实时')
-          if (ev.steps) metaParts.push(`${ev.steps} 步`)
-          if (ev.durationMs) metaParts.push(`${(ev.durationMs / 1000).toFixed(1)}s`)
-          const metaBadge = metaParts.length ? `<div class="event-meta tabular">${esc(metaParts.join(' · '))}</div>` : ''
-          const instrRow = ev.instruction
-            ? `<div class="event-hint">指令：${esc(ev.instruction)}</div>`
-            : ''
-          if (ev.type === 'blocked') {
+    <section class="section-block">
+      <div class="eyebrow">
+        <span>GATE INTERCEPTIONS</span>
+        <span class="tabular">${blocked.length} 次拦截</span>
+      </div>
+      <div class="event-stream">
+        ${blocked
+          .map((ev) => {
             const reasons = (ev.reasons || [])
               .map(
                 (r) => `
                 <div class="event-copy">
-                  <strong class="tabular">${esc(r.kind === 'policy' ? r.id : r.id)}</strong>${r.line ? ` · 第 ${r.line} 行` : ''} — ${esc(r.message)}
+                  <strong class="tabular">${esc(r.id)}</strong>${r.line ? ` · 第 ${r.line} 行` : ''} — ${esc(r.message)}
                 </div>
                 ${r.hint ? `<div class="event-hint">合规指引：${esc(r.hint)}</div>` : ''}
               `
               )
               .join('')
             const diffFold = ev.diff
-              ? `<details class="event-diff-fold"><summary>查看被拦截的候选改动</summary><div style="margin-top:6px;">${renderPlainDiff(ev.diff)}</div></details>`
+              ? `<details class="event-diff-fold"><summary>查看被拦截的改动</summary><div style="margin-top:6px;">${renderPlainDiff(ev.diff)}</div></details>`
               : ''
             return `
               <article class="event-entry blocked">
                 <div class="event-title-row">
-                  <span class="event-title-left">${icons.slash(13)}<span>${esc(ev.name || '尝试 ' + ev.attempt)}</span></span>
+                  <span class="event-title-left">${icons.slash(13)}<span>${esc(ev.name || '安全门禁拦截')}</span></span>
                   <span class="event-verdict">BLOCKED</span>
                 </div>
-                ${metaBadge}
                 ${reasons}
                 ${diffFold}
               </article>
             `
-          }
-          if (ev.type === 'accepted') {
-            const copy = ev.summary
-              ? esc(ev.summary)
-              : '通过内容保全、反伪修复校验与本地重编译验证。'
-            return `
-              <article class="event-entry accepted">
-                <div class="event-title-row">
-                  <span class="event-title-left">${icons.check(13)}<span>${esc(ev.name || '尝试 ' + ev.attempt)}</span></span>
-                  <span class="event-verdict">PASSED</span>
-                </div>
-                ${metaBadge}
-                ${instrRow}
-                <div class="event-copy">${copy}</div>
-              </article>
-            `
-          }
-          return `
-            <article class="event-entry">
-              <div class="event-title-row">
-                <span class="event-title-left">${icons.alert(13)}<span>闭环结束</span></span>
-                <span class="event-verdict">DONE</span>
-              </div>
-              <div class="event-copy">${esc(ev.message || '当前已无更多修复提案。')}</div>
-            </article>
-          `
-        })
-        .join('')}
-    </div>
+          })
+          .join('')}
+      </div>
+    </section>
   `
 }
 
@@ -142,8 +108,8 @@ function renderAuditSection(audit) {
   const colLabel = tpl.columnType === 'double' ? '双栏' : '单栏'
   const bibSummary =
     (bib.files || []).length > 0
-      ? `条目 ${bib.entryCount ?? 0} · 缺引 ${missingBib.length} · 孤立 ${uncitedBib.length}`
-      : '未检测到 .bib 文件'
+      ? `条目 ${bib.entryCount ?? 0} · 缺引 ${missingBib.length} · 未引用 ${uncitedBib.length}`
+      : '未检测到 .bib 文献库'
 
   const rows = []
   for (const hit of forbiddenHits) {
@@ -165,7 +131,7 @@ function renderAuditSection(audit) {
   if (missingBib.length > 0) {
     rows.push(`
       <div class="audit-row warn">
-        <span class="metric-tag err">缺失文献</span>
+        <span class="metric-tag err">缺失引用</span>
         <span class="audit-copy tabular">${esc(missingBib.join(', '))}</span>
       </div>
     `)
@@ -173,7 +139,7 @@ function renderAuditSection(audit) {
   if (uncitedBib.length > 0) {
     rows.push(`
       <div class="audit-row">
-        <span class="metric-tag">孤立文献</span>
+        <span class="metric-tag">未引用条目</span>
         <span class="audit-copy tabular">${esc(uncitedBib.join(', '))}</span>
       </div>
     `)
@@ -193,21 +159,21 @@ function renderAuditSection(audit) {
   return `
     <section class="section-block">
       <div class="eyebrow">
-        <span>TEMPLATE &amp; AUDIT</span>
-        <span class="tabular">${esc(tpl.id || tpl.documentClass || 'generic')} · ${colLabel}</span>
+        <span>DOCUMENT &amp; BIBTEX AUDIT</span>
+        <span class="tabular">${esc(tpl.documentClass || 'article')} · ${colLabel}</span>
       </div>
       <div class="gate-strip">
         <div class="gate-col">
           <div class="gate-head">
             ${icons.book(13)}
-            <span>${esc(tpl.name || '通用文档类')}</span>
+            <span>文档结构</span>
           </div>
-          <div class="gate-meta">表宽 ${esc(tpl.defaultTableWidth || '\\linewidth')}${tpl.expectedPages ? ' · 建议 ' + tpl.expectedPages + ' 页' : ''}</div>
+          <div class="gate-meta">${esc(tpl.name || '通用文档类')} · 表宽 ${esc(tpl.defaultTableWidth || '\\linewidth')}</div>
         </div>
         <div class="gate-col">
           <div class="gate-head">
-            <span>BibTeX 对账</span>
-            <span class="gate-status-text ${missingBib.length > 0 ? 'fail' : ''}">${missingBib.length > 0 ? '缺引' : '就绪'}</span>
+            <span>文献对账</span>
+            <span class="gate-status-text ${missingBib.length > 0 ? 'fail' : ''}">${missingBib.length > 0 ? '缺引' : '正常'}</span>
           </div>
           <div class="gate-meta">${esc(bibSummary)}</div>
         </div>
@@ -215,94 +181,9 @@ function renderAuditSection(audit) {
       ${
         rows.length > 0
           ? `<div class="audit-list">${rows.join('')}</div>`
-          : `<div class="gate-meta" style="color:var(--pine);">模板宏包合规，静态 Lint 与 BibTeX 审计无异常。</div>`
+          : '<div class="gate-meta" style="color:var(--pine);">宏包、静态检查与 BibTeX 对账无异常。</div>'
       }
     </section>
-  `
-}
-
-function renderLiveTrace(trace, running) {
-  if (!Array.isArray(trace) || trace.length === 0) return ''
-  // 归并 tool_call 与 tool_result 便于清爽展示
-  const resultMap = new Map()
-  for (const item of trace) {
-    if (item.type === 'tool_result' && item.callId) {
-      resultMap.set(item.callId, item)
-    }
-  }
-  const rows = []
-  for (const item of trace) {
-    if (item.type === 'tool_call') {
-      const res = resultMap.get(item.callId)
-      const isDone = Boolean(res)
-      const isBlocked = Boolean(res?.blocked)
-      const cls = isBlocked ? 'blocked' : (item.isPluginTool ? 'plugin' : '')
-      const stateBadge = isBlocked
-        ? '<span class="trace-status fail">BLOCKED</span>'
-        : isDone
-        ? '<span class="trace-status ok">OK</span>'
-        : '<span class="trace-status run">RUN</span>'
-      rows.push(`
-        <div class="trace-row ${cls}">
-          <div class="trace-head">
-            <span class="trace-tool tabular">${esc(item.tool)}</span>
-            ${item.summary ? `<span class="trace-args">${esc(item.summary)}</span>` : ''}
-            ${stateBadge}
-          </div>
-          ${res?.summary && isBlocked ? `<div class="trace-note fail">${esc(res.summary)}</div>` : ''}
-        </div>
-      `)
-    } else if (item.type === 'source_sync') {
-      const gOk = item.guard?.ok !== false
-      const pOk = item.policy?.ok !== false
-      rows.push(`
-        <div class="trace-row sync ${gOk && pOk ? '' : 'blocked'}">
-          <div class="trace-head">
-            <span class="trace-tool tabular">SOURCE SYNC</span>
-            <span class="trace-args">源码已实时同步至左栏（${esc(item.tool || 'edit')}）</span>
-            <span class="trace-status ${gOk && pOk ? 'ok' : 'fail'}">${gOk && pOk ? 'SYNC' : 'GATE'}</span>
-          </div>
-        </div>
-      `)
-    } else if (item.type === 'thinking') {
-      rows.push(`<div class="trace-thought">${esc(item.text)}</div>`)
-    } else if (item.type === 'assistant_text' || item.type === 'session_end') {
-      if (item.text || item.summary) {
-        rows.push(`<div class="trace-summary">${esc(item.text || item.summary)}</div>`)
-      }
-    } else if (item.type === 'error') {
-      rows.push(`<div class="trace-note fail">${esc(item.message)}</div>`)
-    }
-  }
-  if (!rows.length) return ''
-  return `
-    <div class="live-trace-box">
-      <div class="live-trace-head">
-        ${running ? '<span class="spinner" aria-hidden="true"></span>' : '<span class="env-dot ok" aria-hidden="true"></span>'}
-        <span>${running ? 'DSH 实时工具流（直播中）' : '最近一次 DSH 实时工具流'}</span>
-        <span class="tabular trace-count">${rows.length} 步</span>
-      </div>
-      <div class="live-trace-list">${rows.slice(-14).join('')}</div>
-    </div>
-  `
-}
-
-function renderWatchBar(state, watchInfo) {
-  if (!state?.linkedDir) return ''
-  const meta = watchInfo?.studioMeta
-  const metaText = meta
-    ? `VTO R${meta.round ?? 0} · 台账 ${meta.ledgerTotal ?? 0}（未闭 ${meta.ledgerOpen ?? 0}）`
-    : '等待外部 DSH 改动自动同步'
-  return `
-    <div class="watch-banner">
-      <div class="watch-banner-top">
-        <span class="live-dot-pulse pine" aria-hidden="true"></span>
-        <strong>实时监听本地目录</strong>
-        <button class="quiet-inline-btn" data-watch-sync type="button">立即同步</button>
-      </div>
-      <div class="watch-path tabular" title="${esc(state.linkedDir)}">${esc(state.linkedDir)}</div>
-      <div class="gate-meta">${esc(metaText)}</div>
-    </div>
   `
 }
 
@@ -310,19 +191,7 @@ export function render(
   container,
   state,
   roundIndex,
-  {
-    onJumpLine,
-    mode = 'dsh_live',
-    busy = false,
-    liveRunning = false,
-    liveTrace = [],
-    watchInfo = null,
-    instruction = '',
-    onInstructionChange,
-    onRunFix,
-    onSyncWatch,
-    liveProgress = null,
-  } = {}
+  { onJumpLine, onPresetStep, busy = false } = {}
 ) {
   if (!container) return
   const rounds = state?.rounds || []
@@ -333,8 +202,8 @@ export function render(
     container.innerHTML = `
       <div class="audit-flow">
         <div class="quiet-empty">
-          <h3>等待建立 R0 基线</h3>
-          点击右上角「编译原稿」，系统将提取溢出诊断、冻结引用与标签基线，并计算初始排版质量分。
+          <h3>暂无诊断结果</h3>
+          点击右上角「编译 PDF」后，这里将展示精确到行号的编译诊断、版心溢出、内容保全与文献体检。
         </div>
       </div>
     `
@@ -356,48 +225,23 @@ export function render(
     ? `cite ${guard.counts.cites} · label ${guard.counts.labels} · ref ${guard.counts.refs} · cap ${guard.counts.captions}`
     : '引用与标签完整'
 
-  const watchHtml = renderWatchBar(state, watchInfo)
-  const liveTraceHtml = renderLiveTrace(liveTrace, liveRunning)
-
-  const progressHtml =
-    !liveRunning && liveProgress && liveProgress.active
-      ? `
-        <div class="live-progress-box" role="status" aria-live="polite">
-          <div class="live-progress-head">
-            <span class="spinner" aria-hidden="true"></span>
-            <strong>${esc(liveProgress.stage || '执行中…')}</strong>
-            <span class="tabular live-progress-time">${Number(liveProgress.elapsedSec || 0).toFixed(1)}s</span>
-          </div>
-          ${liveProgress.detail ? `<div class="live-progress-detail">${esc(liveProgress.detail)}</div>` : ''}
+  const offlineDemoHtml = state?.hasPresets
+    ? `
+      <section class="section-block offline-demo-block">
+        <div class="offline-demo-row">
+          <span class="gate-meta">演示保底（断网时可用）</span>
+          <button class="quiet-btn" data-preset-step type="button" ${busy ? 'disabled' : ''}>离线预设单步演示</button>
         </div>
-      `
-      : ''
-
-  const intentHtml =
-    mode !== 'preset'
-      ? `
-        <div class="intent-bar">
-          <input
-            class="intent-input"
-            type="text"
-            maxlength="160"
-            value="${esc(instruction)}"
-            placeholder="可选：输入给 DSH 的实时排版目标（回车启动，留空自动修至满分）"
-            aria-label="向 DSH 下达自定义排版指令"
-            ${busy || liveRunning ? 'disabled' : ''}
-          />
-        </div>
-      `
-      : ''
+      </section>
+    `
+    : ''
 
   container.innerHTML = `
     <div class="audit-flow">
-      ${watchHtml}
-      ${progressHtml}
-      <!-- 1. 质量分与诊断扣分 -->
+      <!-- 1. 版面质量分与可点击行号诊断 -->
       <section class="section-block">
         <div class="eyebrow">
-          <span>QUALITY SCORE · R${round.round}</span>
+          <span>QUALITY SCORE · v${round.round}</span>
           <span class="tabular">${round.compile?.pageCount ?? 0} / ${state.pageBudget ?? '∞'} 页</span>
         </div>
 
@@ -433,7 +277,7 @@ export function render(
         </div>
       </section>
 
-      <!-- 2. 双道硬门禁（去卡片化元数据列） -->
+      <!-- 2. 双道硬门禁 -->
       <section class="section-block">
         <div class="eyebrow"><span>SAFETY GATES</span></div>
         <div class="gate-strip">
@@ -452,24 +296,19 @@ export function render(
               <span>Policy 反伪修复</span>
               <span class="gate-status-text ${policy.ok ? '' : 'fail'}">${policy.ok ? '合规' : '违规'}</span>
             </div>
-            <div class="gate-meta">${blockedCount > 0 ? `本轮已拦停 ${blockedCount} 次伪修复` : '新增禁用写法 0 处'}</div>
+            <div class="gate-meta">${blockedCount > 0 ? `已拦截 ${blockedCount} 次违规改法` : '新增禁用写法 0 处'}</div>
           </div>
         </div>
       </section>
 
-      <!-- 3. DSH 实时工具流与闭环实录 -->
-      <section class="section-block">
-        <div class="eyebrow">
-          <span>LIVE AGENT &amp; DECISION LOG</span>
-          <span class="tabular">${(round.events || []).length} 条记录</span>
-        </div>
-        ${intentHtml}
-        ${liveTraceHtml}
-        ${renderEvents(round.events, { mode })}
-      </section>
+      <!-- 3. 门禁拦截记录（仅存在真正安全拦截时显现） -->
+      ${renderGateLog(round.events)}
 
-      <!-- 4. 模板规范、静态 Lint 与 BibTeX 文献审计 -->
+      <!-- 4. 文档规范与 BibTeX 体检 -->
       ${renderAuditSection(round.audit)}
+
+      <!-- 5. 离线演示保底入口 -->
+      ${offlineDemoHtml}
     </div>
   `
 
@@ -482,21 +321,8 @@ export function render(
     })
   })
 
-  const intentInput = container.querySelector('.intent-input')
-  if (intentInput) {
-    intentInput.addEventListener('input', () => {
-      if (typeof onInstructionChange === 'function') onInstructionChange(intentInput.value)
-    })
-    intentInput.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' && !busy && !liveRunning && typeof onRunFix === 'function') {
-        ev.preventDefault()
-        onRunFix()
-      }
-    })
-  }
-
-  const syncBtn = container.querySelector('[data-watch-sync]')
-  if (syncBtn && typeof onSyncWatch === 'function') {
-    syncBtn.addEventListener('click', () => onSyncWatch())
+  const presetBtn = container.querySelector('[data-preset-step]')
+  if (presetBtn && typeof onPresetStep === 'function') {
+    presetBtn.addEventListener('click', () => onPresetStep())
   }
 }

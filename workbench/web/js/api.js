@@ -162,6 +162,39 @@ export function liveStreamUrl(sample) {
   return '/api/live/stream/' + encodeURIComponent(sample)
 }
 
+export async function getChatHistory(sample) {
+  if (isMockMode()) return { sample, running: false, sessionId: null, messages: [], activeTrace: [], activeText: '' }
+  return requestJson('/api/chat/history/' + encodeURIComponent(sample))
+}
+
+export async function sendChatMessage(sample, message) {
+  if (isMockMode()) {
+    throw new Error('当前处于 ?mock=1 假数据模式，无法调用本机 DSH 对话。')
+  }
+  return requestJson('/api/chat/send', {
+    method: 'POST',
+    body: JSON.stringify({ sample, message }),
+  })
+}
+
+export async function stopChat(sample) {
+  if (isMockMode()) return { ok: true, stopped: false }
+  return requestJson('/api/chat/stop/' + encodeURIComponent(sample), {
+    method: 'POST',
+  })
+}
+
+export async function resetChat(sample) {
+  if (isMockMode()) return { sample, running: false, sessionId: null, messages: [], activeTrace: [], activeText: '' }
+  return requestJson('/api/chat/reset/' + encodeURIComponent(sample), {
+    method: 'POST',
+  })
+}
+
+export function chatStreamUrl(sample) {
+  return '/api/chat/stream/' + encodeURIComponent(sample)
+}
+
 export function watchStreamUrl(sample) {
   return '/api/watch/stream/' + encodeURIComponent(sample)
 }

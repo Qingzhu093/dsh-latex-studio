@@ -4,8 +4,8 @@
  * - 支持轻量切换「编辑」态，现场修改 LaTeX 源码并触发 Guard/Policy 硬门禁校验与重编译。
  */
 
-import { icons } from './icons.js'
-import { exportTexUrl } from './api.js'
+import { icons } from './icons.js?v=0.7.1'
+import { exportTexUrl } from './api.js?v=0.7.1'
 
 let subTab = 'source' // 'source' | 'diff' | 'edit'
 let draftKey = ''
@@ -23,7 +23,7 @@ function esc(str) {
 
 export function renderPlainDiff(diffText) {
   if (!diffText || !diffText.trim()) {
-    return '<div class="quiet-empty"><h3>原稿基线</h3>当前轮次无源码变更；执行「修一轮」或在线修订后，即可在此对比精确改动行。</div>'
+    return '<div class="quiet-empty"><h3>初始原稿</h3>当前版本尚无源码变更；在右侧「DSH 对话」中让 DSH 修改或手动编辑保存后，即可在此对比精确改动行。</div>'
   }
   const rows = diffText.split(/\r?\n/).map((line) => {
     let cls = ''
@@ -146,8 +146,8 @@ export function render(container, state, roundIndex, { busy = false, liveSource 
       ? `<div class="edit-notice ${lastEditNotice.type === 'blocked' ? 'blocked' : 'ok'}">${esc(lastEditNotice.text)}</div>`
       : ''
     const baseHint = latestRound
-      ? `基于最新轮次 R${latestRound.round} 编辑 · 可删 \\cite 或加 \\tiny / \\resizebox 现场检验门禁`
-      : '编辑源码后将直接保存并建立 R0 基线编译'
+      ? '按 Ctrl+S 直接保存并重新编译 PDF · 自动执行内容保全与反伪修复门禁'
+      : '编辑后按 Ctrl+S 保存并编译生成 PDF'
     bodyHtml = `
       <div class="edit-shell">
         ${noticeHtml}
@@ -175,7 +175,7 @@ export function render(container, state, roundIndex, { busy = false, liveSource 
   container.innerHTML = `
     <div class="source-shell">
       <div class="source-subbar">
-        <span class="source-filename" title="${esc(state?.entry || 'main.tex')}">${esc(state?.entry || 'main.tex')}${round ? ' · R' + round.round : ''}${liveBadge}</span>
+        <span class="source-filename" title="${esc(state?.entry || 'main.tex')}">${esc(state?.entry || 'main.tex')}${liveBadge}</span>
         <div class="sub-switch" role="tablist">
           <button class="sub-tab ${subTab === 'source' ? 'active' : ''}" data-subtab="source" type="button">源码</button>
           <button class="sub-tab ${subTab === 'diff' ? 'active' : ''}" data-subtab="diff" type="button" ${round || activeLive ? '' : 'disabled'}>Diff${hasDiff ? ' ·' : ''}</button>
@@ -207,6 +207,14 @@ export function render(container, state, roundIndex, { busy = false, liveSource 
     if (textarea) {
       textarea.addEventListener('input', () => {
         draftTex = textarea.value
+      })
+      textarea.addEventListener('keydown', (ev) => {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
+          ev.preventDefault()
+          if (!busy && typeof onSubmitEdit === 'function') {
+            onSubmitEdit(textarea.value, draftLabel || '手动修订')
+          }
+        }
       })
     }
     if (labelInput) {

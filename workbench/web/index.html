@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>dsh-latex-studio — 视觉排版校样台</title>
+  <title>dsh-latex-studio — LaTeX 协作工作台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231a1a1d'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='Georgia,serif' font-size='15' fill='%23faf9f5'%3ET%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/css/studio.css?v=0.6.1" />
+  <link rel="stylesheet" href="/css/studio.css?v=0.7.1" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/diff2html@3.4.48/bundles/css/diff2html.min.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/img-comparison-slider@8/dist/styles.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/diff2html@3.4.48/bundles/js/diff2html.min.js"></script>
@@ -13,40 +13,28 @@
 </head>
 <body>
   <div class="desk-shell">
-    <!-- 单行极简眉栏（固定 54px，不折行；每屏仅保留一个实心主行动按钮） -->
+    <!-- 极简 54px 单行顶栏：左选项目与导入，右看环境就绪与唯一核心按钮「编译 PDF」 -->
     <header class="masthead">
       <div class="masthead-left">
         <span class="wordmark">dsh-latex-studio</span>
         <span class="hair-sep" aria-hidden="true"></span>
         <div class="quiet-selects">
-          <select id="sampleSelect" class="bare-select" aria-label="选择论文样例或导入项目"></select>
-          <button id="btnImport" class="text-action" type="button" title="上传 .tex / .zip 模板或从内置模板新建"></button>
-          <button id="btnDeleteProject" class="icon-btn hidden" type="button" title="删除当前导入的项目" aria-label="删除当前导入的项目"></button>
-          <span id="modeSep" class="dot-sep" aria-hidden="true">/</span>
-          <select id="modeSelect" class="bare-select bare-select-muted" aria-label="选择修复引擎">
-            <option value="dsh_live">DSH 实时闭环</option>
-            <option value="preset">离线预设演示</option>
-            <option value="dsh">单轮精修</option>
-          </select>
+          <select id="sampleSelect" class="bare-select" aria-label="选择论文工程"></select>
+          <button id="btnImport" class="text-action" type="button" title="导入 .tex/.zip、选用 LaTeX 模板或连接本地目录"></button>
+          <button id="btnDeleteProject" class="icon-btn hidden" type="button" title="移除当前工程" aria-label="移除当前工程"></button>
         </div>
       </div>
-
-      <!-- 嵌入式轮次步进器，省去独立横条 -->
-      <nav id="roundTabs" class="round-stepper" aria-label="闭环轮次切换"></nav>
 
       <div class="masthead-right">
         <span id="statusNotice" class="live-status" role="status" aria-live="polite"></span>
 
-        <button id="btnDoctor" class="text-action" type="button" title="查看本地 MiKTeX 引擎与内置模板">
+        <button id="btnDoctor" class="text-action" type="button" title="检查本机 DSH 与 MiKTeX 运行状态">
           <span class="env-dot" id="doctorDot" aria-hidden="true"></span>
-          <span id="doctorLabel">MiKTeX</span>
+          <span id="doctorLabel">环境检测中</span>
         </button>
 
-        <button id="btnSecondary" class="text-action hidden" type="button"></button>
-        <button id="btnRollback" class="text-action hidden" type="button">回滚</button>
-
         <!-- 全屏唯一核心主行动按钮（校对朱红） -->
-        <button id="btnPrimary" class="primary-cta" type="button"></button>
+        <button id="btnCompile" class="primary-cta" type="button"></button>
       </div>
     </header>
 
@@ -56,57 +44,62 @@
       <button id="errorClose" class="icon-btn" type="button" aria-label="关闭提示"></button>
     </div>
 
-    <!-- 主舞台：常规屏为「62% 校样台主角 + 38% 双标签检视栏」，超宽屏展开为三段式无框网格 -->
-    <main class="desk-stage" id="deskStage" data-inspector-tab="audit">
-      <!-- 超宽屏左侧独立源码列 / 常规屏并入右侧检视栏切换 -->
-      <aside id="sourcePane" class="pane-source" aria-label="LaTeX 源码、编辑与 Diff"></aside>
+    <!-- 三栏工作空间：左 LaTeX 源码（VSCode Workshop 逻辑）| 中实时 PDF 预览 | 右「DSH 对话 | 诊断与门禁」 -->
+    <main class="desk-stage" id="deskStage" data-inspector-tab="chat">
+      <!-- 宽屏左侧独立源码列 -->
+      <aside id="sourcePane" class="pane-source" aria-label="LaTeX 源码与编辑"></aside>
 
-      <!-- 绝对视觉主角：学术印刷校样台 -->
-      <section id="proofPane" class="pane-proof" aria-label="PDF 视觉校样与前后卷帘对比"></section>
+      <!-- 绝对视觉主角：实时 PDF 预览与对比 -->
+      <section id="proofPane" class="pane-proof" aria-label="PDF 实时预览与对比"></section>
 
-      <!-- 右侧精密检视栏 -->
-      <aside class="pane-inspector" aria-label="诊断、门禁与源码检视">
-        <div class="inspector-tabs" role="tablist" aria-label="检视视图切换">
-          <button class="insp-tab active" data-insp-tab="audit" role="tab" aria-selected="true" type="button">
+      <!-- 右侧双标签：DSH 原生多轮对话 | 诊断与门禁（窄屏自动附带「源码」标签） -->
+      <aside class="pane-inspector" aria-label="DSH 对话与诊断门禁">
+        <div class="inspector-tabs" role="tablist" aria-label="右侧视图切换">
+          <button class="insp-tab active" data-insp-tab="chat" role="tab" aria-selected="true" type="button">
+            <span>DSH 对话</span>
+            <span id="tabChatCount" class="tab-meta"></span>
+          </button>
+          <button class="insp-tab" data-insp-tab="audit" role="tab" aria-selected="false" type="button">
             <span>诊断与门禁</span>
             <span id="tabAuditCount" class="tab-meta"></span>
           </button>
-          <button class="insp-tab" data-insp-tab="source" role="tab" aria-selected="false" type="button">
-            <span>源码与编辑</span>
+          <button class="insp-tab tab-source-narrow" data-insp-tab="source" role="tab" aria-selected="false" type="button">
+            <span>源码</span>
             <span id="tabSourceCount" class="tab-meta"></span>
           </button>
         </div>
-        <div id="auditPane" class="inspector-body" data-insp-panel="audit"></div>
+        <div id="chatPane" class="inspector-body inspector-body-chat" data-insp-panel="chat"></div>
+        <div id="auditPane" class="inspector-body hidden" data-insp-panel="audit"></div>
         <div id="sourcePaneInline" class="inspector-body hidden" data-insp-panel="source"></div>
       </aside>
     </main>
   </div>
 
-  <!-- 原生 <dialog closedby="any">：瑞士细线表风格体检与模板总览 -->
+  <!-- 原生 <dialog closedby="any">：精简本机运行环境体检 -->
   <dialog id="doctorDialog" class="proof-dialog" closedby="any" aria-labelledby="doctorTitle">
     <div class="dialog-head">
       <div>
-        <div class="eyebrow">LOCAL TOOLCHAIN &amp; TEMPLATES</div>
-        <h2 id="doctorTitle" class="dialog-title">本地编译环境与内置模板</h2>
+        <div class="eyebrow">ENVIRONMENT STATUS</div>
+        <h2 id="doctorTitle" class="dialog-title">本机编译与 DSH 运行状态</h2>
       </div>
       <button id="doctorClose" class="icon-btn" type="button" aria-label="关闭弹窗"></button>
     </div>
-    <div id="doctorBody" class="dialog-body">正在探测本机环境…</div>
+    <div id="doctorBody" class="dialog-body">正在检测本机环境…</div>
   </dialog>
 
-  <!-- 原生 <dialog closedby="any">：导入外部 .tex/.zip 模板或从内置模板新建 -->
+  <!-- 原生 <dialog closedby="any">：导入文件、LaTeX 模板导入或连接本地目录 -->
   <dialog id="importDialog" class="proof-dialog" closedby="any" aria-labelledby="importTitle">
     <div class="dialog-head">
       <div>
-        <div class="eyebrow">IMPORT &amp; TEMPLATES</div>
-        <h2 id="importTitle" class="dialog-title">导入模板或新建论文工程</h2>
+        <div class="eyebrow">OPEN OR IMPORT PROJECT</div>
+        <h2 id="importTitle" class="dialog-title">打开或导入 LaTeX 工程</h2>
       </div>
       <button id="importClose" class="icon-btn" type="button" aria-label="关闭弹窗"></button>
     </div>
     <div class="dialog-tabs" role="tablist">
       <button class="insp-tab active" data-import-tab="upload" role="tab" aria-selected="true" type="button">上传 .tex / .zip</button>
-      <button class="insp-tab" data-import-tab="starter" role="tab" aria-selected="false" type="button">内置模板新建</button>
-      <button class="insp-tab" data-import-tab="watch" role="tab" aria-selected="false" type="button">监听本地目录</button>
+      <button class="insp-tab" data-import-tab="starter" role="tab" aria-selected="false" type="button">LaTeX 模板导入</button>
+      <button class="insp-tab" data-import-tab="watch" role="tab" aria-selected="false" type="button">连接本地目录</button>
     </div>
     <div class="dialog-body">
       <div id="importError" class="dialog-error hidden" role="alert"></div>
@@ -116,18 +109,18 @@
         <label class="dropzone" id="uploadDropzone">
           <input id="uploadFileInput" type="file" accept=".tex,.zip" class="sr-only" />
           <span id="uploadIcon" class="dropzone-icon"></span>
-          <span id="uploadFileName" class="dropzone-title">拖拽或选择本地 .tex 源码 / .zip 模板压缩包</span>
-          <span class="dropzone-sub">支持含 .cls / .sty / .bib / 图片的完整模板包，自动识别主入口与文档类规范</span>
+          <span id="uploadFileName" class="dropzone-title">拖拽或选择本地 .tex 文件 / .zip 模板压缩包</span>
+          <span class="dropzone-sub">支持含 .cls / .sty / .bib / 图片的完整模板包（如学校论文、数模或会议官方模板）</span>
         </label>
 
         <div class="field-row">
-          <label class="field-label" for="uploadProjectName">项目名称（可选）</label>
+          <label class="field-label" for="uploadProjectName">工程名称（可选）</label>
           <input id="uploadProjectName" class="swiss-input" type="text" maxlength="32" placeholder="默认沿用上传文件名" />
         </div>
 
         <label class="check-row">
           <input id="uploadAutoCompile" type="checkbox" checked />
-          <span>导入后立即调用本机 MiKTeX 建立 R0 基线并运行模板与文献体检</span>
+          <span>导入后立即编译生成初始 PDF 预览</span>
         </label>
 
         <div class="dialog-foot">
@@ -136,31 +129,31 @@
         </div>
       </form>
 
-      <!-- 标签 2：从内置可编译模板新建 -->
+      <!-- 标签 2：LaTeX 模板导入（开箱即编译） -->
       <form id="starterForm" class="dialog-panel hidden" data-import-panel="starter">
-        <div id="starterList" class="starter-list">正在加载模板列表…</div>
+        <div id="starterList" class="starter-list">正在加载常用模板…</div>
 
         <div class="field-grid">
           <div class="field-row">
             <label class="field-label" for="starterTitle">论文标题（可选）</label>
-            <input id="starterTitle" class="swiss-input" type="text" maxlength="80" placeholder="留空使用模板默认示例标题" />
+            <input id="starterTitle" class="swiss-input" type="text" maxlength="80" placeholder="留空使用默认示例标题" />
           </div>
           <div class="field-row">
-            <label class="field-label" for="starterAuthor">作者 / 小组署名（可选）</label>
+            <label class="field-label" for="starterAuthor">作者署名（可选）</label>
             <input id="starterAuthor" class="swiss-input" type="text" maxlength="48" placeholder="留空使用默认署名" />
           </div>
         </div>
 
         <div class="dialog-foot">
           <button class="quiet-btn" id="starterCancel" type="button">取消</button>
-          <button class="primary-cta" id="starterSubmit" type="submit">创建并编译</button>
+          <button class="primary-cta" id="starterSubmit" type="submit">导入并编译</button>
         </div>
       </form>
 
-      <!-- 标签 3：挂载本地已有论文目录，与 DSH Desktop / 终端 CLI 实时同步 -->
+      <!-- 标签 3：连接本地已有论文目录（实时联动 DSH Desktop / 终端 CLI） -->
       <form id="watchForm" class="dialog-panel hidden" data-import-panel="watch">
         <div class="watch-intro">
-          挂载本机正在编辑的论文文件夹（不复制成静态副本）。当你在 <strong>DSH Desktop</strong> 或终端 <code>dsh</code> CLI 中用插件修改并编译该目录时，校样台将自动实时同步源码、Diff、PDF 页图与得分。
+          直接打开电脑里正在编辑的论文文件夹。你可以在右侧「DSH 对话」中操作它，也可以继续在 <strong>DSH Desktop</strong> 或终端里修改，本页面会自动实时同步源码与 PDF。
         </div>
 
         <div class="field-row">
@@ -171,7 +164,7 @@
         <div class="field-grid">
           <div class="field-row">
             <label class="field-label" for="watchEntryInput">主入口 .tex（可选）</label>
-            <input id="watchEntryInput" class="swiss-input tabular" type="text" placeholder="留空自动识别 \documentclass" />
+            <input id="watchEntryInput" class="swiss-input tabular" type="text" placeholder="留空自动识别主文件" />
           </div>
           <div class="field-row">
             <label class="field-label" for="watchNameInput">显示名称（可选）</label>
@@ -181,12 +174,12 @@
 
         <div class="dialog-foot">
           <button class="quiet-btn" id="watchCancel" type="button">取消</button>
-          <button class="primary-cta" id="watchSubmit" type="submit">挂载并实时监听</button>
+          <button class="primary-cta" id="watchSubmit" type="submit">连接并同步</button>
         </div>
       </form>
     </div>
   </dialog>
 
-  <script type="module" src="/js/main.js?v=0.6.1"></script>
+  <script type="module" src="/js/main.js?v=0.7.1"></script>
 </body>
 </html>

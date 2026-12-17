@@ -1,12 +1,16 @@
-"""实时 DSH 插件流式会话与外部本地目录监听引擎（零额外依赖）。
+"""实时 DSH 原生多轮对话流引擎与外部本地目录监听引擎（零额外依赖）。
 
-实现双路实时同步：
-- 方式 A（LiveDshSessionManager）：在目标工程工作目录直接启动挂载了 `dsh-latex-studio`
-  插件的本机 `dsh` CLI，逐行消费 `--json` NDJSON 事件流并通过 SSE 实时广播思考、
-  插件工具调用、源码改写 Diff、门禁拦截及页图/得分检查点；
-- 方式 B（watch_linked_directory）：监听任意已挂载的本机外部论文目录（如正在被
-  DSH Desktop 或终端 DSH CLI 编辑的目录），在 `.tex` / `.latex-studio/` / `.pdf`
-  更新时实时同步源码、Diff、页图与得分至浏览器校样台。
+核心能力：
+1. LiveDshSessionManager：
+   - 直接复用本机挂载了 `dsh-latex-studio` 插件的 `dsh --profile headless`，
+     通过 `--session-id <id>` 实现真正有上下文记忆的多轮连续对话；
+   - 完整保留 DSH 回复正文（不截断）与可折叠思考/工具明细；
+   - 严格区分真正的安全门禁拦截（Guard 内容丢失 / Policy 5 类伪修复）与普通工具参数重试，
+     绝不误报红色安全拦截；
+   - 每当 DSH 改写源码或完成编译复核，实时通过 SSE 广播 `source_sync` 与 `checkpoint`，
+     驱动前端左栏源码与中栏 PDF 校样台同步刷新。
+2. watch_linked_directory_sse：
+   - 实时监听已挂载的本机外部论文目录（联动 DSH Desktop / 终端 CLI）。
 """
 
 from __future__ import annotations
@@ -42,6 +46,22 @@ PLUGIN_TOOLS = frozenset(
 COMPILE_LIKE_TOOLS = frozenset({"latex_build", "vto_verify", "vto_inspect"})
 EDIT_LIKE_TOOLS = frozenset({"vto_fix", "vto_rollback", "edit", "write", "write_file", "edit_file", "apply_patch"})
 
+# 仅当工具输出明确命中以下安全门禁关键字时，才判定为「安全门禁红牌拦截」
+_REAL_GATE_KEYWORDS = (
+    "resizebox",
+    "tiny-font",
+    "scriptsize-font",
+    "bare-vspace",
+    "newpage-abuse",
+    "伪修复",
+    "受保护",
+    "content-loss",
+    "内容保全",
+    "禁止编辑该段",
+    "密钥",
+    "secret",
+)
+
 
 def _short_text(text: str, limit: int = 220) -> str:
     cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
@@ -63,87 +83,132 @@ def _summarize_tool_input(tool: str, inp: Any) -> str:
     return ", ".join(parts[:4])
 
 
-def _is_blocked_tool_result(tool: str, status: str, result_text: str) -> bool:
-    if status and status not in ("completed", "ok", "success"):
-        return True
+def _classify_tool_result(tool: str, status: str, result_text: str) -> tuple[bool, bool]:
+    """区分 (is_gate_blocked, is_tool_retry)。
+
+    - is_gate_blocked=True：真正触发了 Guard 内容保全或 Policy 反伪修复红线；
+    - is_tool_retry=True：普通参数格式校验或临时执行重试（绝不误标成安全门禁红牌）。
+    """
     low = result_text.lower()
-    if tool == "vto_fix" and (
-        "修复被拒绝" in result_text
-        or "不会写入" in result_text
-        or "policy" in low and ("违规" in result_text or "violation" in low)
-        or "禁止编辑" in result_text
-        or "受保护" in result_text and "丢失" in result_text
-    ):
-        return True
-    return False
+    if tool == "vto_fix" and any(k in low or k in result_text for k in _REAL_GATE_KEYWORDS):
+        if "拒绝" in result_text or "拦截" in result_text or "不会写入" in result_text or "violation" in low:
+            return True, False
+    if status and status not in ("completed", "ok", "success"):
+        return False, True
+    if tool == "vto_fix" and ("修复被拒绝" in result_text or "不会写入" in result_text):
+        # 例如缺少 find/replace 参数：属于普通工具参数重试，不是安全门禁拦截
+        return False, True
+    return False, False
 
 
-def _build_live_plugin_prompt(
+def _build_first_turn_prompt(
     entry: str,
-    instruction: str = "",
+    user_message: str,
     defects: list[dict[str, Any]] | None = None,
     audit: dict[str, Any] | None = None,
 ) -> str:
-    """构造让真实 DSH 自主驱动 dsh-latex-studio 插件工具链的实时任务指令。"""
+    """首轮对话注入当前论文工作区上下文；后续续聊直接发送用户原话（由 DSH session 记忆上下文）。"""
     lines: list[str] = [
-        f"你正在通过 dsh-latex-studio 插件实时优化当前工作区中的 LaTeX 论文（当前工程目录就是 `.`，入口文件 `{entry}`）。",
-        "请充分利用 dsh-latex-studio 插件提供的原生工具链完成端到端排查与排版修复，不要跳过编译复核。",
-        "",
+        f"当前工作区目录为 `.`，主入口 LaTeX 文件为 `{entry}`。你可以直接调用 dsh-latex-studio 插件工具（`latex_build`、`latex_lint`、`bib_tool`、`vto_start`、`vto_inspect`、`vto_fix`、`vto_verify` 等）查看、修改并编译这篇论文。",
     ]
 
     tpl = (audit or {}).get("template") if isinstance(audit, dict) else None
     if isinstance(tpl, dict) and tpl:
         col = "双栏" if tpl.get("columnType") == "double" else "单栏"
         lines.append(
-            f"【当前模板识别】{tpl.get('name') or tpl.get('id') or '通用'}（{col}），"
-            f"推荐表宽 `{tpl.get('defaultTableWidth', '\\\\linewidth')}`。"
+            f"当前文档类：{tpl.get('documentClass') or tpl.get('id') or 'article'}（{col}，推荐表宽 `{tpl.get('defaultTableWidth', '\\\\linewidth')}`）。"
         )
-        for hit in tpl.get("forbiddenPackageHits") or []:
-            lines.append(f"- 需移除的模板冲突宏包：{hit.get('message')}")
-        lines.append("")
-
-    if instruction.strip():
-        lines.append(f"【用户本轮下达的实时任务指令（最高优先）】\n{instruction.strip()}\n")
 
     if defects:
-        lines.append("【当前 R0 诊断基线（供快速定位）】")
-        for d in defects[:10]:
-            lines.append(f"- [{d.get('kind', 'issue')}] 第 {d.get('line')} 行：{d.get('message', '')}")
-        lines.append("")
+        brief = "；".join(f"第 {d.get('line')} 行 {d.get('message', '')}" for d in defects[:6])
+        lines.append(f"最近一次编译诊断：{brief}。")
 
     lines.extend(
         [
-            "【标准插件闭环执行要求】",
-            f"1. 如需建立基线与状态跟踪，可先调用 `vto_start`（dir=`.`, entry=`{entry}`）或 `latex_build`（dir=`.`, entry=`{entry}`）确认当前报错与 Overfull 精确行号；",
-            f"2. 修改 `{entry}` 时优先使用 `vto_fix`（dir=`.`, file=`{entry}`, apply=true），绝不新增 \\resizebox、\\tiny、\\scriptsize、裸 \\vspace 或滥用 \\newpage，绝不丢失任何 \\cite、\\label、\\ref、\\caption；",
-            "3. 宽表溢出优先改用 `tabularx`（单栏用 \\linewidth，列数 >= 5 时配合 \\small、\\setlength{\\tabcolsep}{2pt}、@{} 与 >{\\raggedright\\arraybackslash}X 彻底杜绝 1–6pt 微溢出；双栏宽表升级为 \\begin{table*}[t] + tabularx{\\textwidth}）；超长公式用 `multline` / `align` 折行；",
-            f"4. 每次修改后务必调用 `latex_build` 或 `vto_verify`（dir=`.`, entry=`{entry}`）真实复核，若日志仍残留哪怕 1pt 的 Overfull 或编译报错，请继续调用 `vto_fix` 精修直到 0 报错、0 Overfull；",
-            "5. 全部清零收敛后，用 2–3 句简洁中文总结本轮调用了哪些工具、修复了哪些问题以及最终状态即可结束。",
+            "硬性约束：修改论文时严禁新增 \\resizebox、\\tiny、\\scriptsize、裸 \\vspace 或滥用 \\newpage；严禁删除任何已有的 \\cite、\\label、\\ref、\\caption；若修改了源码请务必调用 `latex_build` 或 `vto_verify` 验证零报错与零溢出后再用清晰的简体中文回复用户。",
+            "",
+            f"用户请求：{user_message.strip()}",
         ]
     )
     return "\n".join(lines)
 
 
-class _SessionRecord:
-    def __init__(self, sample: str, instruction: str) -> None:
+class _ChatChannel:
+    """按项目 sample 维护持久化多轮对话历史、当前 DSH sessionId 与实时 SSE 广播。"""
+
+    def __init__(self, sample: str, chat_file: Path) -> None:
         self.sample = sample
-        self.instruction = instruction
-        self.running = True
+        self.chat_file = chat_file
+        self.session_id: str | None = None
+        self.messages: list[dict[str, Any]] = []
+        self.running = False
         self.stop_requested = False
-        self.started_at = time.time()
+        self.started_at = 0.0
         self.proc: subprocess.Popen[str] | None = None
-        self.trace: list[dict[str, Any]] = []
+        self.active_trace: list[dict[str, Any]] = []
+        self.active_text_chunks: list[str] = []
         self.subscribers: set[queue.Queue[dict[str, Any] | None]] = set()
         self.lock = threading.Lock()
+        self._load_disk()
+
+    def _load_disk(self) -> None:
+        if not self.chat_file.is_file():
+            return
+        try:
+            data = json.loads(self.chat_file.read_text(encoding="utf-8"))
+            self.session_id = data.get("sessionId")
+            msgs = data.get("messages")
+            if isinstance(msgs, list):
+                self.messages = msgs
+        except Exception:
+            pass
+
+    def save_disk(self) -> None:
+        try:
+            self.chat_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.chat_file.with_suffix(".json.tmp")
+            payload = {
+                "sample": self.sample,
+                "sessionId": self.session_id,
+                "messages": self.messages[-60:],
+            }
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self.chat_file)
+        except OSError:
+            pass
+
+    def reset(self) -> None:
+        with self.lock:
+            self.session_id = None
+            self.messages = []
+            self.active_trace = []
+            self.active_text_chunks = []
+        self.save_disk()
+
+    def snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            return {
+                "sample": self.sample,
+                "sessionId": self.session_id,
+                "running": self.running,
+                "elapsedSec": round(max(0.0, time.time() - self.started_at), 1) if self.running else 0.0,
+                "messages": list(self.messages),
+                "activeTrace": list(self.active_trace[-50:]),
+                "activeText": "".join(self.active_text_chunks),
+            }
 
     def publish(self, event: dict[str, Any]) -> None:
         event.setdefault("ts", round(time.time(), 3))
-        event.setdefault("elapsedSec", round(max(0.0, time.time() - self.started_at), 1))
+        if self.started_at:
+            event.setdefault("elapsedSec", round(max(0.0, time.time() - self.started_at), 1))
         with self.lock:
-            if event.get("type") != "checkpoint":
-                self.trace.append(event)
-                if len(self.trace) > 100:
-                    del self.trace[:-100]
+            etype = event.get("type")
+            if etype in ("thinking", "tool_call", "tool_result", "source_sync", "error"):
+                self.active_trace.append(event)
+                if len(self.active_trace) > 100:
+                    del self.active_trace[:-100]
+            elif etype == "text_delta" and event.get("text"):
+                self.active_text_chunks.append(str(event["text"]))
             subs = list(self.subscribers)
         for q in subs:
             try:
@@ -151,7 +216,7 @@ class _SessionRecord:
             except queue.Full:
                 pass
 
-    def close_subscribers(self) -> None:
+    def close_turn_subscribers(self) -> None:
         with self.lock:
             self.running = False
             subs = list(self.subscribers)
@@ -163,76 +228,108 @@ class _SessionRecord:
 
 
 class LiveDshSessionManager:
-    """管理所有正在运行的实时 DSH 流式会话（每个 sample 同时至多 1 个活跃会话）。"""
+    """管理全部项目的原生多轮 DSH 对话通道。"""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._sessions: dict[str, _SessionRecord] = {}
+        self._channels: dict[str, _ChatChannel] = {}
 
-    def status(self, sample: str) -> dict[str, Any]:
+    def _get_channel(self, sample: str, runs_dir: Path) -> _ChatChannel:
         with self._lock:
-            rec = self._sessions.get(sample)
-        if rec is None:
-            return {"running": False, "elapsedSec": 0.0, "trace": []}
-        with rec.lock:
-            return {
-                "running": rec.running,
-                "elapsedSec": round(max(0.0, time.time() - rec.started_at), 1),
-                "instruction": rec.instruction,
-                "trace": list(rec.trace[-40:]),
-            }
+            ch = self._channels.get(sample)
+            if ch is None:
+                ch = _ChatChannel(sample, runs_dir / sample / "chat.json")
+                self._channels[sample] = ch
+            return ch
+
+    def history(self, sample: str, runs_dir: Path) -> dict[str, Any]:
+        return self._get_channel(sample, runs_dir).snapshot()
+
+    def status(self, sample: str, runs_dir: Path | None = None) -> dict[str, Any]:
+        with self._lock:
+            ch = self._channels.get(sample)
+        if ch is None:
+            if runs_dir is not None:
+                return self._get_channel(sample, runs_dir).snapshot()
+            return {"running": False, "elapsedSec": 0.0, "messages": [], "activeTrace": [], "sessionId": None}
+        return ch.snapshot()
+
+    def reset(self, sample: str, runs_dir: Path) -> dict[str, Any]:
+        ch = self._get_channel(sample, runs_dir)
+        self.stop(sample)
+        ch.reset()
+        return ch.snapshot()
 
     def stop(self, sample: str) -> bool:
         with self._lock:
-            rec = self._sessions.get(sample)
-        if rec is None:
+            ch = self._channels.get(sample)
+        if ch is None:
             return False
-        with rec.lock:
-            rec.stop_requested = True
-            proc = rec.proc
+        with ch.lock:
+            if not ch.running:
+                return False
+            ch.stop_requested = True
+            proc = ch.proc
         if proc is not None and proc.poll() is None:
             try:
                 proc.terminate()
             except OSError:
                 pass
-        rec.publish({"type": "assistant_text", "text": "已收到停止请求，正在中止 DSH 会话…"})
         return True
 
-    def start(
+    def send_message(
         self,
         *,
         sample: str,
+        runs_dir: Path,
         work_dir: Path,
         entry: str,
         r0_tex: str,
         base_tex: str,
         defects: list[dict[str, Any]],
         audit: dict[str, Any] | None,
-        instruction: str,
+        message: str,
         sync_checkpoint: Callable[[str, str, list[dict[str, Any]]], dict[str, Any] | None],
     ) -> dict[str, Any]:
         dsh_info = fixer.probe_dsh_cli()
         if not dsh_info.get("available"):
             raise fixer.FixerError(f"本机 DSH CLI 不可用：{dsh_info.get('reason') or '请确认已安装 DeepSeek Harness'}。")
 
-        with self._lock:
-            existing = self._sessions.get(sample)
-            if existing is not None and existing.running:
-                return {"started": False, "alreadyRunning": True, "sample": sample}
-            rec = _SessionRecord(sample, instruction)
-            self._sessions[sample] = rec
+        user_text = str(message or "").strip()
+        if not user_text:
+            user_text = "请排查当前论文的所有编译错误与版面溢出问题，规范修复并验证收敛至零报错、零溢出。"
+
+        ch = self._get_channel(sample, runs_dir)
+        with ch.lock:
+            if ch.running:
+                return {"started": False, "alreadyRunning": True, "sample": sample, "chat": ch.snapshot()}
+            ch.running = True
+            ch.stop_requested = False
+            ch.started_at = time.time()
+            ch.active_trace = []
+            ch.active_text_chunks = []
+            resume_sid = ch.session_id
+            user_msg = {
+                "id": f"u_{int(time.time() * 1000)}",
+                "role": "user",
+                "content": user_text,
+                "ts": round(time.time(), 3),
+            }
+            ch.messages.append(user_msg)
+        ch.save_disk()
 
         worker = threading.Thread(
-            target=self._run_worker,
+            target=self._run_turn_worker,
             kwargs={
-                "rec": rec,
+                "ch": ch,
                 "work_dir": work_dir,
                 "entry": entry,
                 "r0_tex": r0_tex,
                 "base_tex": base_tex,
                 "defects": defects,
                 "audit": audit,
-                "instruction": instruction,
+                "user_text": user_text,
+                "resume_sid": resume_sid,
                 "dsh_info": dsh_info,
                 "sync_checkpoint": sync_checkpoint,
             },
@@ -243,77 +340,77 @@ class LiveDshSessionManager:
             "started": True,
             "alreadyRunning": False,
             "sample": sample,
-            "profile": dsh_info.get("profile"),
-            "pluginMounted": bool(dsh_info.get("pluginMounted")),
+            "resumed": bool(resume_sid),
+            "chat": ch.snapshot(),
         }
 
-    def subscribe(self, sample: str) -> Iterator[str]:
-        """生成 SSE（text/event-stream）实时事件帧。"""
-        with self._lock:
-            rec = self._sessions.get(sample)
-        if rec is None:
-            yield f"data: {json.dumps({'type': 'idle', 'sample': sample}, ensure_ascii=False)}\n\n"
-            return
-
+    def subscribe(self, sample: str, runs_dir: Path) -> Iterator[str]:
+        """SSE 实时订阅当前对话轮次的流式输出、工具调用、源码同步与页图检查点。"""
+        ch = self._get_channel(sample, runs_dir)
         q: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=256)
-        with rec.lock:
-            replay = list(rec.trace)
-            still_running = rec.running
+        with ch.lock:
+            replay_trace = list(ch.active_trace)
+            replay_text = "".join(ch.active_text_chunks)
+            still_running = ch.running
             if still_running:
-                rec.subscribers.add(q)
+                ch.subscribers.add(q)
 
         try:
-            for item in replay:
+            for item in replay_trace:
                 yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+            if replay_text:
+                yield f"data: {json.dumps({'type': 'text_delta', 'text': replay_text}, ensure_ascii=False)}\n\n"
             if not still_running:
+                yield f"data: {json.dumps({'type': 'idle', 'chat': ch.snapshot()}, ensure_ascii=False)}\n\n"
                 return
             while True:
                 try:
                     ev = q.get(timeout=12.0)
                 except queue.Empty:
                     yield ": keepalive\n\n"
-                    with rec.lock:
-                        if not rec.running:
+                    with ch.lock:
+                        if not ch.running:
                             break
                     continue
                 if ev is None:
                     break
                 yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
         finally:
-            with rec.lock:
-                rec.subscribers.discard(q)
+            with ch.lock:
+                ch.subscribers.discard(q)
 
-    def _run_worker(
+    def _run_turn_worker(
         self,
         *,
-        rec: _SessionRecord,
+        ch: _ChatChannel,
         work_dir: Path,
         entry: str,
         r0_tex: str,
         base_tex: str,
         defects: list[dict[str, Any]],
         audit: dict[str, Any] | None,
-        instruction: str,
+        user_text: str,
+        resume_sid: str | None,
         dsh_info: dict[str, Any],
         sync_checkpoint: Callable[[str, str, list[dict[str, Any]]], dict[str, Any] | None],
     ) -> None:
         cmd, env, _display = fixer._resolve_dsh_invocation()
         profile = str(dsh_info["profile"])
         entry_path = work_dir / entry
-        prompt = _build_live_plugin_prompt(
-            entry=entry,
-            instruction=instruction,
-            defects=defects,
-            audit=audit,
+
+        # 续聊直接发用户原话，首轮注入工作区入口与硬红线上下文
+        prompt = (
+            user_text
+            if resume_sid
+            else _build_first_turn_prompt(entry=entry, user_message=user_text, defects=defects, audit=audit)
         )
 
-        rec.publish(
+        ch.publish(
             {
-                "type": "session_start",
-                "sample": rec.sample,
-                "profile": profile,
-                "pluginMounted": bool(dsh_info.get("pluginMounted")),
-                "instruction": instruction.strip(),
+                "type": "turn_start",
+                "sample": ch.sample,
+                "resumed": bool(resume_sid),
+                "sessionId": resume_sid,
             }
         )
 
@@ -322,8 +419,10 @@ class LiveDshSessionManager:
         call_map: dict[str, str] = {}
         step_no = 0
         final_text = ""
+        accumulated_text: list[str] = []
         error_msg = ""
-        live_events_for_round: list[dict[str, Any]] = []
+        gate_events_for_round: list[dict[str, Any]] = []
+        used_resume = bool(resume_sid)
 
         def _read_disk_tex() -> str:
             if not entry_path.is_file():
@@ -345,7 +444,7 @@ class LiveDshSessionManager:
             except Exception:
                 pass
             last_tex = cur
-            rec.publish(
+            ch.publish(
                 {
                     "type": "source_sync",
                     "tool": tool_name,
@@ -360,11 +459,11 @@ class LiveDshSessionManager:
         def _emit_checkpoint(reason: str) -> dict[str, Any] | None:
             nonlocal last_checkpoint_tex
             cur = _read_disk_tex()
-            new_state = sync_checkpoint(rec.sample, reason, list(live_events_for_round))
+            new_state = sync_checkpoint(ch.sample, reason, list(gate_events_for_round))
             if new_state is not None:
                 last_checkpoint_tex = cur
-                live_events_for_round.clear()
-                rec.publish(
+                gate_events_for_round.clear()
+                ch.publish(
                     {
                         "type": "checkpoint",
                         "reason": reason,
@@ -374,19 +473,20 @@ class LiveDshSessionManager:
                 )
             return new_state
 
-        full_cmd = [
-            *cmd,
-            "--profile",
-            profile,
-            "--permission-mode",
-            "workspace-write",
-            "--approval-policy",
-            "never",
-            "--json",
-            "-",
-        ]
-
-        try:
+        def _spawn_dsh(sid: str | None, text_prompt: str) -> subprocess.Popen[str]:
+            full_cmd = [
+                *cmd,
+                "--profile",
+                profile,
+                "--permission-mode",
+                "workspace-write",
+                "--approval-policy",
+                "never",
+                "--json",
+            ]
+            if sid:
+                full_cmd.extend(["--session-id", sid])
+            full_cmd.append("-")
             proc = subprocess.Popen(
                 full_cmd,
                 cwd=str(work_dir),
@@ -397,145 +497,202 @@ class LiveDshSessionManager:
                 errors="replace",
                 env=env,
             )
-            with rec.lock:
-                rec.proc = proc
-
-            assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+            with ch.lock:
+                ch.proc = proc
+            assert proc.stdin is not None
             try:
-                proc.stdin.write(prompt)
+                proc.stdin.write(text_prompt)
                 proc.stdin.close()
             except OSError:
                 pass
+            return proc
 
-            deadline = time.time() + 300.0
-            for raw_line in proc.stdout:
-                if rec.stop_requested:
-                    break
-                if time.time() > deadline:
-                    proc.kill()
-                    error_msg = "DSH 实时会话超过 300 秒上限，已自动停止。"
-                    break
-                line = raw_line.strip()
-                if not line or not line.startswith("{"):
-                    continue
-                try:
-                    ev = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+        try:
+            proc = _spawn_dsh(resume_sid, prompt)
 
-                etype = ev.get("type")
-                if etype == "status" and ev.get("phase") == "step_start":
-                    step_no = int(ev.get("step") or (step_no + 1))
-                    rec.publish({"type": "step", "step": step_no})
-                elif etype == "thinking":
-                    thought = _short_text(ev.get("text", ""), 200)
-                    if thought:
-                        rec.publish({"type": "thinking", "step": step_no, "text": thought})
-                elif etype == "text":
-                    txt = _short_text(ev.get("text", ""), 260)
-                    if txt:
-                        rec.publish({"type": "assistant_text", "step": step_no, "text": txt})
-                elif etype == "tool_call":
-                    call_id = str(ev.get("callId") or f"call_{step_no}_{len(call_map)}")
-                    tool_name = str(ev.get("tool") or "tool")
-                    call_map[call_id] = tool_name
-                    summary = _summarize_tool_input(tool_name, ev.get("input"))
-                    rec.publish(
-                        {
-                            "type": "tool_call",
-                            "callId": call_id,
-                            "step": step_no,
-                            "tool": tool_name,
-                            "isPluginTool": tool_name in PLUGIN_TOOLS,
-                            "summary": summary,
-                        }
-                    )
-                elif etype == "tool_result":
-                    call_id = str(ev.get("callId") or "")
-                    tool_name = call_map.get(call_id, str(ev.get("tool") or "tool"))
-                    status = str(ev.get("status") or "completed")
-                    raw_res = ev.get("result")
-                    res_text = raw_res if isinstance(raw_res, str) else json.dumps(raw_res, ensure_ascii=False)
-                    blocked = _is_blocked_tool_result(tool_name, status, res_text)
-                    short_res = _short_text(res_text, 200)
-                    rec.publish(
-                        {
-                            "type": "tool_result",
-                            "callId": call_id,
-                            "step": step_no,
-                            "tool": tool_name,
-                            "isPluginTool": tool_name in PLUGIN_TOOLS,
-                            "status": status,
-                            "blocked": blocked,
-                            "summary": short_res,
-                        }
-                    )
-                    if blocked:
-                        live_events_for_round.append(
+            def _consume_proc(p: subprocess.Popen[str]) -> tuple[int, str]:
+                nonlocal step_no, final_text, error_msg
+                assert p.stdout is not None and p.stderr is not None
+                deadline = time.time() + 300.0
+                for raw_line in p.stdout:
+                    if ch.stop_requested:
+                        break
+                    if time.time() > deadline:
+                        p.kill()
+                        error_msg = "DSH 对话超过 300 秒上限，已自动中止。"
+                        break
+                    line = raw_line.strip()
+                    if not line or not line.startswith("{"):
+                        continue
+                    try:
+                        ev = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+
+                    etype = ev.get("type")
+                    if etype == "session" and ev.get("sessionId"):
+                        with ch.lock:
+                            ch.session_id = str(ev["sessionId"])
+                        ch.save_disk()
+                    elif etype == "status" and ev.get("phase") == "step_start":
+                        step_no = int(ev.get("step") or (step_no + 1))
+                    elif etype == "thinking":
+                        thought = _short_text(ev.get("text", ""), 260)
+                        if thought:
+                            ch.publish({"type": "thinking", "step": step_no, "text": thought})
+                    elif etype == "text":
+                        txt = str(ev.get("text") or "")
+                        if txt.strip():
+                            accumulated_text.append(txt)
+                            ch.publish({"type": "text_delta", "step": step_no, "text": txt})
+                    elif etype == "tool_call":
+                        call_id = str(ev.get("callId") or f"call_{step_no}_{len(call_map)}")
+                        tool_name = str(ev.get("tool") or "tool")
+                        call_map[call_id] = tool_name
+                        summary = _summarize_tool_input(tool_name, ev.get("input"))
+                        ch.publish(
                             {
-                                "type": "blocked",
-                                "attempt": len(live_events_for_round) + 1,
-                                "name": f"DSH 调用 {tool_name} 被拦截",
-                                "source": "dsh_live",
-                                "reasons": [{"kind": "policy", "id": tool_name, "line": None, "message": short_res}],
-                            }
-                        )
-
-                    # 1. 源码变动立即实时同步到前端左侧编辑器
-                    changed = _sync_source_if_changed(tool_name)
-                    # 2. 插件完成一次编译/复核且相对上一检查点有新源码变动时，立即归档并推送新检查点刷新页图与分数！
-                    if tool_name in COMPILE_LIKE_TOOLS and _read_disk_tex() != last_checkpoint_tex:
-                        _emit_checkpoint(f"DSH · {tool_name}")
-                    elif changed and tool_name in EDIT_LIKE_TOOLS:
-                        live_events_for_round.append(
-                            {
-                                "type": "tool_edit",
-                                "tool": tool_name,
+                                "type": "tool_call",
+                                "callId": call_id,
                                 "step": step_no,
+                                "tool": tool_name,
+                                "isPluginTool": tool_name in PLUGIN_TOOLS,
+                                "summary": summary,
                             }
                         )
-                elif etype == "final":
-                    final_text = str(ev.get("text") or "").strip()
-                    reason = ev.get("reason") or {}
-                    if reason.get("kind") == "error":
-                        err_obj = reason.get("error") or {}
-                        error_msg = str(err_obj.get("message") or "DSH 执行出错")
+                    elif etype == "tool_result":
+                        call_id = str(ev.get("callId") or "")
+                        tool_name = call_map.get(call_id, str(ev.get("tool") or "tool"))
+                        status = str(ev.get("status") or "completed")
+                        raw_res = ev.get("result")
+                        res_text = raw_res if isinstance(raw_res, str) else json.dumps(raw_res, ensure_ascii=False)
+                        gate_blocked, tool_retry = _classify_tool_result(tool_name, status, res_text)
+                        short_res = _short_text(res_text, 220)
+                        ch.publish(
+                            {
+                                "type": "tool_result",
+                                "callId": call_id,
+                                "step": step_no,
+                                "tool": tool_name,
+                                "isPluginTool": tool_name in PLUGIN_TOOLS,
+                                "status": status,
+                                "gateBlocked": gate_blocked,
+                                "toolRetry": tool_retry,
+                                "summary": short_res,
+                            }
+                        )
+                        if gate_blocked:
+                            gate_events_for_round.append(
+                                {
+                                    "type": "blocked",
+                                    "attempt": len(gate_events_for_round) + 1,
+                                    "name": f"安全门禁拦截（{tool_name}）",
+                                    "source": "dsh_live",
+                                    "reasons": [{"kind": "policy", "id": tool_name, "line": None, "message": short_res}],
+                                }
+                            )
 
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+                        _sync_source_if_changed(tool_name)
+                        if tool_name in COMPILE_LIKE_TOOLS and _read_disk_tex() != last_checkpoint_tex:
+                            _emit_checkpoint(f"DSH · {tool_name}")
+                    elif etype == "final":
+                        final_text = str(ev.get("text") or "").strip()
+                        reason = ev.get("reason") or {}
+                        if reason.get("kind") == "error":
+                            err_obj = reason.get("error") or {}
+                            error_msg = str(err_obj.get("message") or "DSH 执行出错")
 
-            # 结束前同步最终源码与检查点，确保磁盘状态与前端校样台 100% 一致
+                try:
+                    rc = p.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    rc = -1
+                return rc, (p.stderr.read() or "").strip()
+
+            rc, stderr_text = _consume_proc(proc)
+            # 若旧 sessionId 已失效，自动无缝降级为新会话重发一次，绝不让用户卡死
+            if used_resume and rc != 0 and not final_text and not accumulated_text and not ch.stop_requested:
+                with ch.lock:
+                    ch.session_id = None
+                error_msg = ""
+                fresh_prompt = _build_first_turn_prompt(entry=entry, user_message=user_text, defects=defects, audit=audit)
+                proc = _spawn_dsh(None, fresh_prompt)
+                rc, stderr_text = _consume_proc(proc)
+
             _sync_source_if_changed("final")
             final_state = None
-            if not rec.stop_requested and _read_disk_tex() != last_checkpoint_tex:
-                final_state = _emit_checkpoint("DSH 实时闭环收敛")
+            if not ch.stop_requested and _read_disk_tex() != last_checkpoint_tex:
+                final_state = _emit_checkpoint("DSH 修订完成")
+
+            if not error_msg and rc != 0 and not ch.stop_requested and not final_text and not accumulated_text:
+                error_msg = stderr_text[:280] or f"DSH 进程异常退出（code={rc}）"
+
+            full_reply = final_text or "\n\n".join(t.strip() for t in accumulated_text if t.strip())
+            if ch.stop_requested and not full_reply:
+                full_reply = "已按要求中止本轮回复。"
+            elif error_msg and not full_reply:
+                full_reply = f"执行遇到错误：{error_msg}"
+            elif not full_reply:
+                full_reply = "已完成本轮处理。"
+
+            elapsed_sec = round(max(0.0, time.time() - ch.started_at), 1)
+            with ch.lock:
+                trace_snapshot = list(ch.active_trace)
+                assistant_msg = {
+                    "id": f"a_{int(time.time() * 1000)}",
+                    "role": "assistant",
+                    "content": full_reply,
+                    "ok": not bool(error_msg) and not ch.stop_requested,
+                    "stopped": bool(ch.stop_requested),
+                    "error": error_msg or None,
+                    "steps": step_no,
+                    "elapsedSec": elapsed_sec,
+                    "trace": trace_snapshot,
+                    "ts": round(time.time(), 3),
+                }
+                ch.messages.append(assistant_msg)
+                ch.active_trace = []
+                ch.active_text_chunks = []
+            ch.save_disk()
 
             if error_msg:
-                rec.publish({"type": "error", "message": error_msg})
-                rec.publish({"type": "session_end", "ok": False, "summary": error_msg, "state": final_state})
-            elif rec.stop_requested:
-                rec.publish({"type": "session_end", "ok": False, "stopped": True, "summary": "已按用户要求中止 DSH 实时闭环。", "state": final_state})
-            else:
-                rec.publish(
-                    {
-                        "type": "session_end",
-                        "ok": True,
-                        "steps": step_no,
-                        "summary": _short_text(final_text or "DSH 实时排版闭环已完成。", 280),
-                        "state": final_state,
-                    }
-                )
+                ch.publish({"type": "error", "message": error_msg})
+            ch.publish(
+                {
+                    "type": "session_end",
+                    "ok": not bool(error_msg) and not ch.stop_requested,
+                    "stopped": bool(ch.stop_requested),
+                    "message": assistant_msg,
+                    "chat": ch.snapshot(),
+                    "state": final_state,
+                }
+            )
         except Exception as exc:
-            rec.publish({"type": "error", "message": f"DSH 实时会话异常：{exc}"})
-            rec.publish({"type": "session_end", "ok": False, "summary": str(exc)})
+            err = f"DSH 对话会话异常：{exc}"
+            with ch.lock:
+                assistant_msg = {
+                    "id": f"a_{int(time.time() * 1000)}",
+                    "role": "assistant",
+                    "content": err,
+                    "ok": False,
+                    "error": err,
+                    "steps": step_no,
+                    "elapsedSec": round(max(0.0, time.time() - ch.started_at), 1),
+                    "trace": list(ch.active_trace),
+                    "ts": round(time.time(), 3),
+                }
+                ch.messages.append(assistant_msg)
+                ch.active_trace = []
+                ch.active_text_chunks = []
+            ch.save_disk()
+            ch.publish({"type": "error", "message": err})
+            ch.publish({"type": "session_end", "ok": False, "message": assistant_msg, "chat": ch.snapshot()})
         finally:
-            rec.close_subscribers()
+            ch.close_turn_subscribers()
 
 
 def _dir_snapshot_fingerprint(project_dir: Path, entry: str) -> dict[str, Any]:
-    """计算外部挂载目录的轻量指纹：入口 .tex、.latex-studio/state.json 与最新 PDF/页图时间戳。"""
+    """计算外部挂载目录的轻量指纹：入口 .tex、.latex-studio/state.json 与最新 PDF 时间戳。"""
     entry_path = project_dir / entry
     tex_hash = ""
     tex_mtime = 0
@@ -606,7 +763,6 @@ def watch_linked_directory_sse(
         time.sleep(1.0)
         now = time.time()
 
-        # 若当前正由方式 A 的实时 DSH 驱动，则避免重复并发触发同步
         if is_live_running(sample):
             if now - last_ping >= 12.0:
                 last_ping = now
@@ -656,11 +812,10 @@ def watch_linked_directory_sse(
 
         last_fp = cur_fp
 
-        # 当外部 DSH 产出新 PDF/台账，或 .tex 修改稳定超过 1.5s 时，自动同步新检查点刷新页图与分数！
         should_sync = artifact_changed or (pending_compile_since is not None and (now - pending_compile_since) >= 1.5)
         if should_sync:
             pending_compile_since = None
-            reason = "外部 DSH 同步更新"
+            reason = "外部目录同步"
             try:
                 new_state = sync_checkpoint(sample, reason, [])
             except Exception as exc:

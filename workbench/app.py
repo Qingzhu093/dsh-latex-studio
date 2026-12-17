@@ -105,6 +105,11 @@ class LiveStartRequest(BaseModel):
     instruction: str = ""
 
 
+class ChatSendRequest(BaseModel):
+    sample: str
+    message: str
+
+
 def _validate_sample_id(sample: str) -> None:
     if (
         not sample
@@ -245,8 +250,13 @@ def _compile_baseline(sample: str) -> dict[str, Any]:
             if rounds_dir.exists():
                 shutil.rmtree(rounds_dir, ignore_errors=True)
         else:
-            if run_root.exists():
-                shutil.rmtree(run_root)
+            for sub in ("work", "rounds"):
+                target_sub = run_root / sub
+                if target_sub.exists():
+                    shutil.rmtree(target_sub, ignore_errors=True)
+            st_file = _state_file(sample)
+            if st_file.exists():
+                st_file.unlink(missing_ok=True)
             work_dir = run_root / "work"
             shutil.copytree(sample_dir, work_dir, ignore=shutil.ignore_patterns("presets", ".latex-studio"))
 
@@ -666,6 +676,39 @@ def api_progress(sample: str) -> dict[str, Any]:
     return tracker.snapshot(sample)
 
 
+def _ensure_r0_artifacts(sample: str, sample_dir: Path, state: dict[str, Any]) -> None:
+    """自愈检查：若 R0 原稿归档页图在磁盘意外丢失，在隔离临时目录补编译归档，绝不覆盖用户当前 work 目录。"""
+    rounds = state.get("rounds") or []
+    if not rounds:
+        return
+    r0 = rounds[0]
+    if not (r0.get("pages") or []):
+        return
+    r0_first = _run_dir(sample) / "rounds" / "r0" / "page-001.png"
+    if r0_first.is_file():
+        return
+    import tempfile
+
+    entry = state.get("entry") or "main.tex"
+    src_root = Path(state["linkedDir"]).resolve() if state.get("linkedDir") else sample_dir
+    if not src_root.is_dir():
+        return
+    try:
+        with tempfile.TemporaryDirectory(prefix="latex_r0_heal_") as tmp_dir:
+            tmp_work = Path(tmp_dir) / "work"
+            shutil.copytree(src_root, tmp_work, ignore=shutil.ignore_patterns("presets", ".latex-studio"))
+            (tmp_work / entry).write_text(r0.get("tex", ""), encoding="utf-8")
+            res = bridge_client.compile_project(tmp_work, entry=entry, clean=True)
+            page_urls, pdf_url = _archive_round_artifacts(sample, 0, res.get("pages", []), res.get("pdfPath"))
+            if page_urls:
+                r0["pages"] = page_urls
+            if pdf_url:
+                r0["pdfUrl"] = pdf_url
+            _save_state(sample, state)
+    except Exception:
+        pass
+
+
 @app.get("/api/state")
 def api_state(sample: str = Query(default="wide_table")) -> dict[str, Any]:
     sample_dir, source = _resolve_sample(sample)
@@ -673,13 +716,82 @@ def api_state(sample: str = Query(default="wide_table")) -> dict[str, Any]:
     if saved is not None:
         saved.setdefault("source", source)
         saved.setdefault("hasPresets", _has_presets(sample_dir))
+        _ensure_r0_artifacts(sample, sample_dir, saved)
         return saved
     return _empty_state(sample, sample_dir, source)
 
 
+def _compile_current_or_baseline(sample: str) -> dict[str, Any]:
+    """VSCode LaTeX Workshop 逻辑：已有工作区时直接重编当前源码并刷新 PDF，首次才初始化基线。"""
+    sample_dir, _source = _resolve_sample(sample)
+    meta = _load_meta(sample_dir)
+    state = _load_state(sample)
+    work_dir = _work_dir_for(sample, meta)
+    entry = (state or {}).get("entry") or meta.get("entry", "main.tex")
+    if state is None or not state.get("rounds") or not (work_dir / entry).is_file():
+        return _compile_baseline(sample)
+
+    # 先尝试把磁盘可能的新变化同步成检查点；若源码未变，则原地重编刷新最新版本的页图与耗时
+    synced = _sync_checkpoint(sample, "手动编译刷新")
+    if synced is not None:
+        return synced
+
+    rounds: list[dict[str, Any]] = state["rounds"]
+    last_round = rounds[-1]
+    last_idx = len(rounds) - 1
+    page_budget = state.get("pageBudget")
+    r0_tex = rounds[0]["tex"]
+    prev_tex = rounds[-2]["tex"] if len(rounds) >= 2 else r0_tex
+    cur_tex = (work_dir / entry).read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+
+    tracker.start(sample, "MiKTeX 编译与渲染页图", f"入口 {entry}")
+    try:
+        try:
+            compile_res = bridge_client.compile_project(work_dir, entry=entry, clean=False)
+            check_res = bridge_client.check_candidate(r0_tex, prev_tex, cur_tex)
+        except bridge_client.BridgeError as exc:
+            raise HTTPException(status_code=500, detail=f"编译调用失败：{exc}") from exc
+
+        audit_res = _safe_audit(work_dir, entry)
+        guard = check_res.get("guard", {"ok": True, "lost": []})
+        policy = check_res.get("policy", {"ok": True, "violations": []})
+        score = scoring.compute_score(compile_res, guard, policy, page_budget)
+        defects = scoring.extract_defects(compile_res)
+        page_urls, pdf_url = _archive_round_artifacts(
+            sample,
+            last_idx,
+            compile_res.get("pages", []),
+            compile_res.get("pdfPath"),
+        )
+        # 附加时间戳查询避免浏览器复用旧同名 PNG 缓存
+        bust = f"?t={int(time.time() * 1000)}"
+        last_round["compile"] = {
+            "ok": compile_res.get("ok", False),
+            "engine": compile_res.get("engine"),
+            "via": compile_res.get("via"),
+            "durationMs": compile_res.get("durationMs"),
+            "renderBackend": compile_res.get("renderBackend"),
+            "pageCount": compile_res.get("pageCount", 0),
+            "errors": compile_res.get("errors", []),
+            "overfull": compile_res.get("overfull", []),
+            "missingCitations": compile_res.get("missingCitations", []),
+        }
+        last_round["defects"] = defects
+        last_round["pages"] = [f"{u}{bust}" for u in page_urls]
+        last_round["pdfUrl"] = pdf_url
+        last_round["score"] = score
+        last_round["guard"] = guard
+        last_round["policy"] = policy
+        last_round["audit"] = audit_res
+        _save_state(sample, state)
+        return state
+    finally:
+        tracker.finish(sample, "编译完成")
+
+
 @app.post("/api/compile")
 def api_compile(req: SampleRequest) -> dict[str, Any]:
-    return _compile_baseline(req.sample)
+    return _compile_current_or_baseline(req.sample)
 
 
 @app.post("/api/fix")
@@ -1119,30 +1231,29 @@ def api_edit(req: EditRequest) -> dict[str, Any]:
     return state
 
 
-@app.post("/api/live/start")
-def api_live_start(req: LiveStartRequest) -> dict[str, Any]:
-    """方式 A：启动挂载了 dsh-latex-studio 插件的本机 DSH 实时流式闭环。"""
-    sample_dir, _source = _resolve_sample(req.sample)
+def _start_dsh_turn(sample: str, user_message: str) -> dict[str, Any]:
+    sample_dir, _source = _resolve_sample(sample)
     meta = _load_meta(sample_dir)
-    state = _load_state(req.sample)
+    state = _load_state(sample)
     if state is None or not state.get("rounds"):
-        state = _compile_baseline(req.sample)
+        state = _compile_baseline(sample)
 
     rounds = state["rounds"]
     r0_tex = rounds[0]["tex"]
     cur_round = rounds[-1]
-    work_dir = _work_dir_for(req.sample, meta)
+    work_dir = _work_dir_for(sample, meta)
     entry = state.get("entry", "main.tex")
     try:
-        info = live_manager.start(
-            sample=req.sample,
+        info = live_manager.send_message(
+            sample=sample,
+            runs_dir=RUNS_DIR,
             work_dir=work_dir,
             entry=entry,
             r0_tex=r0_tex,
             base_tex=cur_round["tex"],
             defects=cur_round.get("defects") or scoring.extract_defects(cur_round["compile"]),
             audit=cur_round.get("audit"),
-            instruction=req.instruction,
+            message=user_message,
             sync_checkpoint=_sync_checkpoint,
         )
     except fixer.FixerError as exc:
@@ -1150,12 +1261,53 @@ def api_live_start(req: LiveStartRequest) -> dict[str, Any]:
     return {**info, "state": state}
 
 
-@app.get("/api/live/stream/{sample}")
-def api_live_stream(sample: str) -> StreamingResponse:
-    """SSE 实时推送 DSH 思考、插件工具调用、源码改写 Diff 与页图检查点。"""
+@app.post("/api/chat/send")
+def api_chat_send(req: ChatSendRequest) -> dict[str, Any]:
+    """向本机 DSH 发送一条对话指令（自动延续 --session-id 上下文）。"""
+    return _start_dsh_turn(req.sample, req.message)
+
+
+@app.get("/api/chat/history/{sample}")
+def api_chat_history(sample: str) -> dict[str, Any]:
+    _resolve_sample(sample)
+    return live_manager.history(sample, RUNS_DIR)
+
+
+@app.post("/api/chat/reset/{sample}")
+def api_chat_reset(sample: str) -> dict[str, Any]:
+    _resolve_sample(sample)
+    return live_manager.reset(sample, RUNS_DIR)
+
+
+@app.get("/api/chat/stream/{sample}")
+def api_chat_stream(sample: str) -> StreamingResponse:
+    """SSE 实时推送 DSH 多轮对话流、思考/插件工具调用、源码同步与 PDF 检查点。"""
     _resolve_sample(sample)
     return StreamingResponse(
-        live_manager.subscribe(sample),
+        live_manager.subscribe(sample, RUNS_DIR),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/chat/stop/{sample}")
+def api_chat_stop(sample: str) -> dict[str, Any]:
+    _resolve_sample(sample)
+    stopped = live_manager.stop(sample)
+    return {"ok": True, "stopped": stopped}
+
+
+@app.post("/api/live/start")
+def api_live_start(req: LiveStartRequest) -> dict[str, Any]:
+    """兼容接口：等价于发送一条实时排版指令至 DSH 对话通道。"""
+    return _start_dsh_turn(req.sample, req.instruction)
+
+
+@app.get("/api/live/stream/{sample}")
+def api_live_stream(sample: str) -> StreamingResponse:
+    _resolve_sample(sample)
+    return StreamingResponse(
+        live_manager.subscribe(sample, RUNS_DIR),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -1171,7 +1323,7 @@ def api_live_stop(sample: str) -> dict[str, Any]:
 @app.get("/api/live/status/{sample}")
 def api_live_status(sample: str) -> dict[str, Any]:
     _resolve_sample(sample)
-    return live_manager.status(sample)
+    return live_manager.status(sample, RUNS_DIR)
 
 
 @app.get("/api/watch/stream/{sample}")

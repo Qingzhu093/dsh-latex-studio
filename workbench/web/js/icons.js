@@ -27,4 +27,6 @@ export const icons = {
   stop: (s = 12) => base('<rect x="3.5" y="3.5" width="9" height="9" rx="1" fill="currentColor" stroke="none"/>', s),
   folder: (s = 13) => base('<path d="M2.5 4.2h4l1.3 1.5h5.7v6.8h-11z"/>', s),
   radio: (s = 13) => base('<circle cx="8" cy="8" r="1.5" fill="currentColor" stroke="none"/><path d="M5 11a4.2 4.2 0 0 1 0-6"/><path d="M11 5a4.2 4.2 0 0 1 0 6"/>', s),
+  send: (s = 13) => base('<path d="M2.5 8l11-5-3.2 10.5-2.6-3.7L2.5 8z"/><path d="M7.7 9.8L13.5 3"/>', s),
+  chat: (s = 13) => base('<path d="M3 4.2h10v7.2H6.5L3 13.8V4.2z"/>', s),
 }

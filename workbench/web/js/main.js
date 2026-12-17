@@ -1,15 +1,16 @@
 /**
- * 主控调度（瑞士学术校样台）：
- * - 单一主行动按钮语义动态切换（未编译→「编译原稿」，预设样例→「修一轮」，导入工程→「编辑源码」）
- * - 支持上传本地 .tex/.zip 模板包、内置可编译模板新建、源码在线编辑与硬门禁拦截
- * - 自适应双区（<1480px）与三段式无框网格（>=1480px）
+ * 主控调度（VSCode LaTeX Workshop + 原生 DSH 多轮对话工作台）：
+ * - 左栏：LaTeX 源码浏览 / 在线编辑（Ctrl+S 编译）/ Diff；
+ * - 中栏：实时 PDF 预览、原稿卷帘对比、历史版本快照与 PDF 导出；
+ * - 右栏：彻底分离「DSH 对话」（原生 --session-id 多轮续聊）与「诊断与门禁」。
  */
 
-import * as api from './api.js'
-import * as editor from './editor.js'
-import * as viewer from './viewer.js'
-import * as panel from './panel.js'
-import { icons } from './icons.js'
+import * as api from './api.js?v=0.7.1'
+import * as editor from './editor.js?v=0.7.1'
+import * as viewer from './viewer.js?v=0.7.1'
+import * as panel from './panel.js?v=0.7.1'
+import * as chatView from './chat.js?v=0.7.1'
+import { icons } from './icons.js?v=0.7.1'
 
 const $ = (sel) => document.querySelector(sel)
 
@@ -18,16 +19,14 @@ const appState = {
   sample: 'wide_table',
   state: null,
   roundIndex: 0,
-  inspectorTab: 'audit', // 'audit' | 'source'
+  inspectorTab: 'chat', // 'chat' | 'audit' | 'source'
   busy: false,
-  dshAvailable: false,
-  instruction: '',
-  liveProgress: null,
-  progressTimer: null,
-  liveRunning: false,
-  liveTrace: [],
+  chat: null,
+  chatRunning: false,
+  activeTrace: [],
+  activeText: '',
   liveSource: null,
-  liveES: null,
+  chatES: null,
   watchES: null,
   watchInfo: null,
   starters: [],
@@ -63,12 +62,16 @@ function showDialogError(msg) {
   el.classList.remove('hidden')
 }
 
-function setBusy(flag, text = '') {
-  appState.busy = flag
+function setStatus(spinning, text = '') {
   const notice = $('#statusNotice')
-  notice.innerHTML = flag
+  notice.innerHTML = spinning
     ? `<span class="spinner" aria-hidden="true"></span><span>${esc(text)}</span>`
     : esc(text)
+}
+
+function setBusy(flag, text = '') {
+  appState.busy = flag
+  setStatus(flag, text)
   updateControls()
 }
 
@@ -88,186 +91,51 @@ function wireDialogLightDismiss(dialog) {
 
 function updateControls() {
   const state = appState.state
-  const rounds = state?.rounds || []
-  const hasRounds = rounds.length > 0
-  const hasPresets = Boolean(state?.hasPresets)
   const isCustomProject = state?.source === 'project' || state?.source === 'linked'
-  const modeSel = $('#modeSelect')
-  const presetOpt = modeSel.querySelector('option[value="preset"]')
-
-  if (presetOpt) {
-    presetOpt.disabled = !hasPresets
-    presetOpt.textContent = hasPresets ? '离线预设演示' : '离线预设（仅内置样例）'
-  }
-  if (!hasPresets && modeSel.value === 'preset') {
-    modeSel.value = 'dsh_live'
-  }
-  const mode = modeSel.value
-
-  const primary = $('#btnPrimary')
-  const secondary = $('#btnSecondary')
-  const rollback = $('#btnRollback')
+  const compileBtn = $('#btnCompile')
   const delBtn = $('#btnDeleteProject')
+  const locked = appState.busy || appState.chatRunning
 
-  if (appState.liveRunning) {
-    primary.innerHTML = `${icons.stop(11)}<span>停止 DSH</span>`
-    primary.dataset.action = 'stop-live'
-    primary.classList.add('is-stop')
-    secondary.classList.add('hidden')
-  } else {
-    primary.classList.remove('is-stop')
-    if (!hasRounds) {
-      primary.innerHTML = `${icons.play(12)}<span>编译原稿</span>`
-      primary.dataset.action = 'compile'
-      secondary.classList.add('hidden')
-    } else {
-      const ctaText = mode === 'dsh_live' ? '启动 DSH 闭环' : (mode === 'dsh' ? 'DSH 单轮精修' : '预设修一轮')
-      primary.innerHTML = `${icons.step(13)}<span>${ctaText}</span>`
-      primary.dataset.action = mode === 'dsh_live' ? 'live' : 'fix'
-      secondary.innerHTML = `${icons.refresh(12)}<span>重编</span>`
-      secondary.classList.remove('hidden')
-    }
-  }
-
-  const canRollback = !appState.liveRunning && hasRounds && appState.roundIndex < rounds.length - 1
-  if (canRollback) {
-    rollback.innerHTML = `${icons.undo(12)}<span>回滚至 R${appState.roundIndex}</span>`
-    rollback.classList.remove('hidden')
-  } else {
-    rollback.classList.add('hidden')
-  }
+  compileBtn.innerHTML = `${icons.play(11)}<span>编译 PDF</span>`
+  compileBtn.disabled = locked
 
   delBtn.classList.toggle('hidden', !isCustomProject)
-  delBtn.title = state?.source === 'linked' ? '取消监听此本地目录（不删除原文件）' : '删除当前导入的项目'
-  modeSel.classList.remove('hidden')
-  $('#modeSep').classList.remove('hidden')
-
-  const locked = appState.busy || appState.liveRunning
-  primary.disabled = appState.liveRunning ? false : appState.busy
-  secondary.disabled = locked
-  rollback.disabled = locked || !canRollback
+  delBtn.title = state?.source === 'linked' ? '断开本地目录连接（不删除原文件）' : '删除当前工程'
   delBtn.disabled = locked
   $('#btnImport').disabled = locked
   $('#sampleSelect').disabled = locked
-  modeSel.disabled = locked
-}
-
-function startProgressPolling(sample) {
-  stopProgressPolling()
-  appState.liveProgress = { active: true, stage: '已提交任务', detail: '等待后端响应…', elapsedSec: 0 }
-  renderAuditOnly()
-  const poll = async () => {
-    try {
-      const snap = await api.getProgress(sample)
-      if (!appState.busy) return
-      if (snap && snap.active) {
-        appState.liveProgress = snap
-        const txt = `${snap.stage} · ${snap.elapsedSec}s`
-        $('#statusNotice').innerHTML = `<span class="spinner" aria-hidden="true"></span><span>${esc(txt)}</span>`
-        renderAuditOnly()
-      }
-    } catch {
-      /* ignore transient poll error */
-    }
-  }
-  appState.progressTimer = window.setInterval(poll, 700)
-}
-
-function stopProgressPolling() {
-  if (appState.progressTimer !== null) {
-    window.clearInterval(appState.progressTimer)
-    appState.progressTimer = null
-  }
-  appState.liveProgress = null
-}
-
-function renderAuditOnly() {
-  panel.render($('#auditPane'), appState.state, appState.roundIndex, {
-    onJumpLine: jumpToSourceLine,
-    mode: $('#modeSelect').value,
-    busy: appState.busy,
-    liveRunning: appState.liveRunning,
-    liveTrace: appState.liveTrace,
-    watchInfo: appState.watchInfo,
-    instruction: appState.instruction,
-    onInstructionChange: (val) => { appState.instruction = val },
-    onRunFix: () => ($('#modeSelect').value === 'dsh_live' ? runLiveDsh() : runFix()),
-    onSyncWatch: runSyncWatchDir,
-    liveProgress: appState.liveProgress,
-  })
 }
 
 function setInspectorTab(tab) {
-  appState.inspectorTab = tab === 'source' ? 'source' : 'audit'
-  $('#deskStage').dataset.inspectorTab = appState.inspectorTab
+  const allowed = tab === 'audit' || tab === 'source' ? tab : 'chat'
+  appState.inspectorTab = allowed
+  $('#deskStage').dataset.inspectorTab = allowed
   document.querySelectorAll('[data-insp-tab]').forEach((btn) => {
-    const active = btn.dataset.inspTab === appState.inspectorTab
+    const active = btn.dataset.inspTab === allowed
     btn.classList.toggle('active', active)
     btn.setAttribute('aria-selected', String(active))
   })
-  $('#auditPane').classList.toggle('hidden', appState.inspectorTab !== 'audit')
-  $('#sourcePaneInline').classList.toggle('hidden', appState.inspectorTab !== 'source')
+  $('#chatPane').classList.toggle('hidden', allowed !== 'chat')
+  $('#auditPane').classList.toggle('hidden', allowed !== 'audit')
+  $('#sourcePaneInline').classList.toggle('hidden', allowed !== 'source')
 }
 
 function renderSampleSelect() {
   const sel = $('#sampleSelect')
   const demos = appState.samples.filter((s) => s.source !== 'project' && s.source !== 'linked')
   const projects = appState.samples.filter((s) => s.source === 'project' || s.source === 'linked')
-
   const renderOpts = (list) =>
     list.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')
 
   if (projects.length > 0) {
     sel.innerHTML = `
-      <optgroup label="内置演示样例">${renderOpts(demos)}</optgroup>
-      <optgroup label="导入、模板与实时监听">${renderOpts(projects)}</optgroup>
+      <optgroup label="示例工程">${renderOpts(demos)}</optgroup>
+      <optgroup label="我的工程与本地目录">${renderOpts(projects)}</optgroup>
     `
   } else {
     sel.innerHTML = renderOpts(demos)
   }
   sel.value = appState.sample
-}
-
-function renderRoundStepper() {
-  const host = $('#roundTabs')
-  const rounds = appState.state?.rounds || []
-  if (rounds.length === 0) {
-    host.innerHTML = '<span class="step-empty">未建立基线</span>'
-    return
-  }
-
-  host.innerHTML = rounds
-    .map((r, idx) => {
-      const blocked = (r.events || []).some((e) => e.type === 'blocked')
-      const sep = idx > 0 ? '<span class="step-arrow" aria-hidden="true">/</span>' : ''
-      const dot = blocked ? '<span class="step-dot-blocked" title="本轮曾触发安全门禁拦截"></span>' : ''
-      return `
-        ${sep}
-        <button class="step-btn ${idx === appState.roundIndex ? 'active' : ''}" data-round="${idx}" type="button">
-          <span>R${r.round}</span>
-          <span class="step-score">${r.score?.total ?? 0}</span>
-          ${dot}
-        </button>
-      `
-    })
-    .join('')
-
-  host.querySelectorAll('[data-round]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      appState.roundIndex = Number(btn.dataset.round) || 0
-      renderAll()
-    })
-  })
-}
-
-function openSourceEditor() {
-  editor.setSubTab('edit')
-  const wide = window.matchMedia('(min-width: 1480px)').matches
-  if (!wide) setInspectorTab('source')
-  renderEditors()
-  const host = wide ? $('#sourcePane') : $('#sourcePaneInline')
-  const textarea = host.querySelector('.source-editor')
-  if (textarea) textarea.focus()
 }
 
 function jumpToSourceLine(lineNo) {
@@ -285,13 +153,48 @@ function jumpToSourceLine(lineNo) {
 
 function renderEditors() {
   const opts = {
-    busy: appState.busy || appState.liveRunning,
+    busy: appState.busy || appState.chatRunning,
     liveSource: appState.liveSource,
     onSubmitEdit: runEdit,
     onSyncSwitch: renderEditors,
   }
   editor.render($('#sourcePane'), appState.state, appState.roundIndex, opts)
   editor.render($('#sourcePaneInline'), appState.state, appState.roundIndex, opts)
+}
+
+function renderChatOnly() {
+  chatView.render($('#chatPane'), {
+    chat: appState.chat,
+    running: appState.chatRunning,
+    activeTrace: appState.activeTrace,
+    activeText: appState.activeText,
+    watchInfo: appState.watchInfo,
+    linkedDir: appState.state?.linkedDir || null,
+    busy: appState.busy,
+    onSend: runChatSend,
+    onStop: runChatStop,
+    onReset: runChatReset,
+    onSyncWatch: runSyncWatchDir,
+  })
+}
+
+function renderAuditOnly() {
+  panel.render($('#auditPane'), appState.state, appState.roundIndex, {
+    onJumpLine: jumpToSourceLine,
+    onPresetStep: runPresetStep,
+    busy: appState.busy || appState.chatRunning,
+  })
+}
+
+function renderViewerOnly() {
+  viewer.render($('#proofPane'), appState.state, appState.roundIndex, {
+    busy: appState.busy || appState.chatRunning,
+    onSelectVersion: (idx) => {
+      appState.roundIndex = idx
+      renderAll()
+    },
+    onRollback: runRollback,
+  })
 }
 
 function renderAll() {
@@ -303,21 +206,187 @@ function renderAll() {
 
   const round = rounds[appState.roundIndex] || null
   const diagCount = (round?.compile?.errors?.length || 0) + (round?.compile?.overfull?.length || 0)
-  const blockedCount = (round?.events || []).filter((e) => e.type === 'blocked').length
+  const score = round?.score?.total
+  const msgCount = (appState.chat?.messages || []).length
+
+  const chatMeta = $('#tabChatCount')
+  chatMeta.textContent = appState.chatRunning ? '运行中' : (msgCount > 0 ? `${Math.ceil(msgCount / 2)}` : '')
+  chatMeta.classList.toggle('alert', appState.chatRunning)
 
   const auditMeta = $('#tabAuditCount')
-  auditMeta.textContent = blockedCount > 0 ? `拦 ${blockedCount}` : (round ? `${round.score?.total ?? 0}` : '')
-  auditMeta.classList.toggle('alert', blockedCount > 0)
+  auditMeta.textContent = round ? `${score ?? 0}` : ''
+  auditMeta.classList.toggle('alert', Boolean(round && (score ?? 100) < 100))
 
   const srcMeta = $('#tabSourceCount')
-  srcMeta.textContent = diagCount > 0 ? `${diagCount}` : (round?.diff ? 'Diff' : '')
+  srcMeta.textContent = diagCount > 0 ? `${diagCount}` : ''
   srcMeta.classList.toggle('alert', diagCount > 0)
 
-  renderRoundStepper()
-  viewer.render($('#proofPane'), appState.state, appState.roundIndex)
+  renderViewerOnly()
+  renderChatOnly()
   renderAuditOnly()
   renderEditors()
   updateControls()
+}
+
+function closeChatStream() {
+  if (appState.chatES) {
+    appState.chatES.close()
+    appState.chatES = null
+  }
+}
+
+function closeWatchStream() {
+  if (appState.watchES) {
+    appState.watchES.close()
+    appState.watchES = null
+  }
+  appState.watchInfo = null
+}
+
+function handleChatEvent(ev) {
+  if (!ev || typeof ev !== 'object') return
+  const type = ev.type
+
+  if (type === 'idle') {
+    if (ev.chat) appState.chat = ev.chat
+    appState.chatRunning = false
+    closeChatStream()
+    renderAll()
+    return
+  }
+
+  if (type === 'tool_call') {
+    appState.activeTrace.push(ev)
+    setStatus(true, `DSH 调用 ${ev.tool}…`)
+    renderChatOnly()
+    return
+  }
+
+  if (type === 'tool_result' || type === 'thinking') {
+    appState.activeTrace.push(ev)
+    renderChatOnly()
+    return
+  }
+
+  if (type === 'text_delta' && ev.text) {
+    appState.activeText += (appState.activeText ? '\n\n' : '') + ev.text
+    renderChatOnly()
+    return
+  }
+
+  if (type === 'source_sync') {
+    appState.liveSource = {
+      tex: ev.tex,
+      diff: ev.diff,
+      tool: ev.tool,
+      guard: ev.guard,
+      policy: ev.policy,
+    }
+    appState.activeTrace.push(ev)
+    setStatus(true, '源码已实时同步')
+    renderEditors()
+    renderChatOnly()
+    return
+  }
+
+  if (type === 'checkpoint') {
+    appState.liveSource = null
+    if (ev.state) {
+      appState.state = ev.state
+      appState.roundIndex = Math.max(0, (ev.state.rounds?.length || 1) - 1)
+      editor.resetDraft()
+    }
+    const sc = appState.state?.rounds?.[appState.roundIndex]?.score?.total ?? 0
+    setStatus(true, `PDF 已刷新 · ${sc} 分`)
+    renderAll()
+    return
+  }
+
+  if (type === 'error') {
+    showError(ev.message || 'DSH 执行出错')
+    return
+  }
+
+  if (type === 'session_end') {
+    appState.chatRunning = false
+    appState.activeTrace = []
+    appState.activeText = ''
+    appState.liveSource = null
+    closeChatStream()
+    if (ev.chat) appState.chat = ev.chat
+    if (ev.state) {
+      appState.state = ev.state
+      appState.roundIndex = Math.max(0, (ev.state.rounds?.length || 1) - 1)
+      editor.resetDraft()
+    }
+    setStatus(false, ev.stopped ? '已停止' : '完成')
+    renderAll()
+  }
+}
+
+function handleWatchEvent(ev) {
+  if (!ev || typeof ev !== 'object') return
+  const type = ev.type
+  if (type === 'watch_ready' || type === 'watch_meta') {
+    appState.watchInfo = {
+      dir: ev.dir || appState.state?.linkedDir,
+      studioMeta: ev.studioMeta || appState.watchInfo?.studioMeta || null,
+    }
+    renderChatOnly()
+    return
+  }
+  if (type === 'source_sync') {
+    appState.liveSource = {
+      tex: ev.tex,
+      diff: ev.diff,
+      tool: ev.tool,
+      guard: ev.guard,
+      policy: ev.policy,
+    }
+    setStatus(false, '已同步外部源码变更')
+    renderEditors()
+    return
+  }
+  if (type === 'checkpoint') {
+    appState.liveSource = null
+    if (ev.state) {
+      appState.state = ev.state
+      appState.roundIndex = Math.max(0, (ev.state.rounds?.length || 1) - 1)
+      editor.resetDraft()
+    }
+    setStatus(false, '外部 PDF 已同步')
+    renderAll()
+  }
+}
+
+function attachChatStream(sample) {
+  closeChatStream()
+  const es = new EventSource(api.chatStreamUrl(sample))
+  appState.chatES = es
+  es.onmessage = (msg) => {
+    try {
+      handleChatEvent(JSON.parse(msg.data))
+    } catch {
+      /* ignore */
+    }
+  }
+  es.onerror = () => {
+    if (!appState.chatRunning) closeChatStream()
+  }
+}
+
+function attachWatchStream(sample) {
+  closeWatchStream()
+  if (!appState.state?.linkedDir) return
+  const es = new EventSource(api.watchStreamUrl(sample))
+  appState.watchES = es
+  es.onmessage = (msg) => {
+    try {
+      handleWatchEvent(JSON.parse(msg.data))
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 async function refreshSampleList(selectId = null) {
@@ -332,55 +401,92 @@ async function refreshSampleList(selectId = null) {
 
 async function runCompile() {
   clearError()
-  setBusy(true, 'MiKTeX 编译与体检中…')
-  startProgressPolling(appState.sample)
+  setBusy(true, '正在编译 PDF…')
   try {
     const data = await api.compileSample(appState.sample)
-    stopProgressPolling()
     appState.state = data
-    appState.roundIndex = 0
+    appState.roundIndex = Math.max(0, (data.rounds?.length || 1) - 1)
+    appState.liveSource = null
     editor.resetDraft()
-    setInspectorTab('audit')
-    setBusy(false, 'R0 已就绪')
+    setBusy(false, '编译完成')
     renderAll()
   } catch (err) {
-    stopProgressPolling()
     setBusy(false, '')
     showError(err.message)
-    renderAuditOnly()
   }
 }
 
-async function runFix() {
+async function runChatSend(message) {
   clearError()
-  const mode = $('#modeSelect').value
-  const label = mode === 'dsh' ? '启动本机 DSH 实时修版…' : (mode === 'llm' ? '模型提案与门禁校验中…' : '门禁校验与重编译中…')
-  setBusy(true, label)
-  startProgressPolling(appState.sample)
+  const sample = appState.sample
+  appState.chatRunning = true
+  appState.activeTrace = []
+  appState.activeText = ''
+  appState.liveSource = null
+  setStatus(true, '正在连接本机 DSH…')
+  updateControls()
+  renderChatOnly()
+
   try {
-    const instr = mode === 'preset' ? '' : appState.instruction.trim()
-    const data = await api.fixSample(appState.sample, mode, instr)
-    stopProgressPolling()
-    appState.state = data
-    appState.roundIndex = Math.max(0, (data.rounds?.length || 1) - 1)
-    if (instr) appState.instruction = ''
-    editor.resetDraft()
-    setInspectorTab('audit')
-    const latest = data.rounds?.[appState.roundIndex]
-    const blocked = (latest?.events || []).filter((e) => e.type === 'blocked').length
-    setBusy(false, blocked > 0 ? `已拦停 ${blocked} 次违规` : `已生成 R${latest?.round ?? 0}`)
+    const res = await api.sendChatMessage(sample, message)
+    if (res.state) {
+      appState.state = res.state
+      appState.roundIndex = Math.max(0, (res.state.rounds?.length || 1) - 1)
+    }
+    if (res.chat) appState.chat = res.chat
+    renderAll()
+    attachChatStream(sample)
+  } catch (err) {
+    appState.chatRunning = false
+    setStatus(false, '')
+    showError(err.message)
+    renderAll()
+  }
+}
+
+async function runChatStop() {
+  try {
+    await api.stopChat(appState.sample)
+  } catch (err) {
+    showError(err.message)
+  }
+}
+
+async function runChatReset() {
+  clearError()
+  closeChatStream()
+  try {
+    appState.chat = await api.resetChat(appState.sample)
+    appState.chatRunning = false
+    appState.activeTrace = []
+    appState.activeText = ''
+    setStatus(false, '已开启新对话')
     renderAll()
   } catch (err) {
-    stopProgressPolling()
+    showError(err.message)
+  }
+}
+
+async function runPresetStep() {
+  clearError()
+  setBusy(true, '离线预设演示中…')
+  try {
+    const data = await api.fixSample(appState.sample, 'preset', '')
+    appState.state = data
+    appState.roundIndex = Math.max(0, (data.rounds?.length || 1) - 1)
+    editor.resetDraft()
+    setInspectorTab('audit')
+    setBusy(false, `已生成 v${appState.roundIndex}`)
+    renderAll()
+  } catch (err) {
     setBusy(false, '')
     showError(err.message)
-    renderAuditOnly()
   }
 }
 
 async function runEdit(tex, label) {
   clearError()
-  setBusy(true, '门禁校验与重编译中…')
+  setBusy(true, '校验并重新编译中…')
   try {
     const data = await api.editSample(appState.sample, tex, label)
     const outcome = data.editOutcome || {}
@@ -389,15 +495,14 @@ async function runEdit(tex, label) {
     if (outcome.blocked) {
       editor.setEditNotice({
         type: 'blocked',
-        text: outcome.message || '安全门禁拦截了本次修改，请在诊断栏查看拦截明细。',
+        text: outcome.message || '安全门禁已拦截本次修改，请查看「诊断与门禁」。',
       })
       setInspectorTab('audit')
-      setBusy(false, '已拦截违规编辑')
+      setBusy(false, '门禁已拦截')
     } else {
       editor.resetDraft()
       editor.setSubTab('source')
-      setInspectorTab('audit')
-      setBusy(false, outcome.unchanged ? '源码无变动' : `已生成 R${appState.roundIndex}`)
+      setBusy(false, outcome.unchanged ? '源码无变动' : '已保存并编译')
     }
     renderAll()
   } catch (err) {
@@ -409,13 +514,14 @@ async function runEdit(tex, label) {
 async function runRollback() {
   clearError()
   const target = appState.roundIndex
-  setBusy(true, `回滚至 R${target}…`)
+  setBusy(true, `正在恢复 v${target}…`)
   try {
     const data = await api.rollbackSample(appState.sample, target)
     appState.state = data
     appState.roundIndex = data.currentRound
+    appState.liveSource = null
     editor.resetDraft()
-    setBusy(false, `已回滚至 R${target}`)
+    setBusy(false, `已恢复至 v${target}`)
     renderAll()
   } catch (err) {
     setBusy(false, '')
@@ -423,186 +529,9 @@ async function runRollback() {
   }
 }
 
-function closeLiveStream() {
-  if (appState.liveES) {
-    appState.liveES.close()
-    appState.liveES = null
-  }
-}
-
-function closeWatchStream() {
-  if (appState.watchES) {
-    appState.watchES.close()
-    appState.watchES = null
-  }
-  appState.watchInfo = null
-}
-
-function handleStreamEvent(ev, isWatch = false) {
-  if (!ev || typeof ev !== 'object') return
-  const type = ev.type
-
-  if (type === 'watch_ready' || type === 'watch_meta') {
-    appState.watchInfo = {
-      dir: ev.dir || appState.state?.linkedDir,
-      studioMeta: ev.studioMeta || appState.watchInfo?.studioMeta || null,
-    }
-    renderAuditOnly()
-    return
-  }
-
-  if (type === 'source_sync') {
-    appState.liveSource = {
-      tex: ev.tex,
-      diff: ev.diff,
-      tool: ev.tool,
-      guard: ev.guard,
-      policy: ev.policy,
-    }
-    if (!isWatch) {
-      appState.liveTrace.push(ev)
-      $('#statusNotice').innerHTML = `<span class="spinner" aria-hidden="true"></span><span>源码实时同步 · ${esc(ev.tool || 'edit')}</span>`
-    } else {
-      $('#statusNotice').textContent = '检测到外部源码变更'
-    }
-    renderEditors()
-    renderAuditOnly()
-    return
-  }
-
-  if (type === 'checkpoint') {
-    appState.liveSource = null
-    if (ev.state) {
-      appState.state = ev.state
-      appState.roundIndex = Math.max(0, (ev.state.rounds?.length || 1) - 1)
-      editor.resetDraft()
-    }
-    if (ev.studioMeta) {
-      appState.watchInfo = { ...(appState.watchInfo || {}), studioMeta: ev.studioMeta }
-    }
-    const latest = appState.state?.rounds?.[appState.roundIndex]
-    const sc = latest?.score?.total ?? 0
-    if (isWatch) {
-      $('#statusNotice').textContent = `外部同步 R${appState.roundIndex} (${sc}分)`
-    } else {
-      $('#statusNotice').innerHTML = `<span class="spinner" aria-hidden="true"></span><span>已同步 R${appState.roundIndex} · ${sc} 分</span>`
-    }
-    renderAll()
-    return
-  }
-
-  if (type === 'tool_call') {
-    appState.liveTrace.push(ev)
-    $('#statusNotice').innerHTML = `<span class="spinner" aria-hidden="true"></span><span>DSH 调用 ${esc(ev.tool)}…</span>`
-    renderAuditOnly()
-    return
-  }
-
-  if (type === 'tool_result' || type === 'thinking' || type === 'assistant_text') {
-    appState.liveTrace.push(ev)
-    renderAuditOnly()
-    return
-  }
-
-  if (type === 'error') {
-    appState.liveTrace.push(ev)
-    showError(ev.message || '实时同步出错')
-    renderAuditOnly()
-    return
-  }
-
-  if (type === 'session_end') {
-    appState.liveTrace.push(ev)
-    appState.liveRunning = false
-    appState.liveSource = null
-    closeLiveStream()
-    if (ev.state) {
-      appState.state = ev.state
-      appState.roundIndex = Math.max(0, (ev.state.rounds?.length || 1) - 1)
-      editor.resetDraft()
-    }
-    const latest = appState.state?.rounds?.[appState.roundIndex]
-    const sc = latest?.score?.total ?? 0
-    $('#statusNotice').textContent = ev.stopped ? '已停止 DSH' : (ev.ok ? `DSH 收敛 · ${sc} 分` : 'DSH 异常结束')
-    renderAll()
-  }
-}
-
-function attachLiveEventSource(sample) {
-  closeLiveStream()
-  const es = new EventSource(api.liveStreamUrl(sample))
-  appState.liveES = es
-  es.onmessage = (msg) => {
-    try {
-      const ev = JSON.parse(msg.data)
-      handleStreamEvent(ev, false)
-    } catch {
-      /* ignore malformed frame */
-    }
-  }
-  es.onerror = () => {
-    if (!appState.liveRunning) {
-      closeLiveStream()
-    }
-  }
-}
-
-function attachWatchEventSource(sample) {
-  closeWatchStream()
-  if (!appState.state?.linkedDir) return
-  const es = new EventSource(api.watchStreamUrl(sample))
-  appState.watchES = es
-  es.onmessage = (msg) => {
-    try {
-      const ev = JSON.parse(msg.data)
-      handleStreamEvent(ev, true)
-    } catch {
-      /* ignore */
-    }
-  }
-}
-
-async function runLiveDsh() {
-  clearError()
-  const sample = appState.sample
-  const instr = appState.instruction.trim()
-  appState.liveTrace = []
-  appState.liveSource = null
-  appState.liveRunning = true
-  setInspectorTab('audit')
-  $('#statusNotice').innerHTML = `<span class="spinner" aria-hidden="true"></span><span>正在启动 DSH 实时闭环…</span>`
-  updateControls()
-  renderAuditOnly()
-
-  try {
-    const res = await api.startLiveDsh(sample, instr)
-    if (res.state) {
-      appState.state = res.state
-      appState.roundIndex = Math.max(0, (res.state.rounds?.length || 1) - 1)
-      renderAll()
-    }
-    if (instr) appState.instruction = ''
-    attachLiveEventSource(sample)
-  } catch (err) {
-    appState.liveRunning = false
-    $('#statusNotice').textContent = ''
-    showError(err.message)
-    updateControls()
-    renderAuditOnly()
-  }
-}
-
-async function runStopLiveDsh() {
-  try {
-    await api.stopLiveDsh(appState.sample)
-  } catch (err) {
-    showError(err.message)
-  }
-}
-
 async function runSyncWatchDir() {
   clearError()
-  setBusy(true, '同步外部目录…')
+  setBusy(true, '同步本地目录…')
   try {
     const data = await api.syncWatchDir(appState.sample)
     appState.state = data
@@ -619,11 +548,10 @@ async function runSyncWatchDir() {
 async function runDeleteCurrentProject() {
   if (!appState.state || (appState.state.source !== 'project' && appState.state.source !== 'linked')) return
   const targetId = appState.sample
-  const targetName = appState.state.name || targetId
   clearError()
-  closeLiveStream()
+  closeChatStream()
   closeWatchStream()
-  setBusy(true, `移除「${targetName}」…`)
+  setBusy(true, '正在移除工程…')
   try {
     await api.deleteProject(targetId)
     await refreshSampleList('wide_table')
@@ -636,32 +564,37 @@ async function runDeleteCurrentProject() {
 
 async function loadState(sample) {
   clearError()
-  closeLiveStream()
+  closeChatStream()
   closeWatchStream()
-  appState.liveRunning = false
-  appState.liveTrace = []
+  appState.chatRunning = false
+  appState.activeTrace = []
+  appState.activeText = ''
   appState.liveSource = null
   editor.resetDraft()
-  setBusy(true, '读取工程…')
+  chatView.setDraftPrompt('')
+  setBusy(true, '正在加载工程…')
   try {
-    const data = await api.getState(sample)
+    const [data, chatData] = await Promise.all([
+      api.getState(sample),
+      api.getChatHistory(sample).catch(() => ({ sample, running: false, messages: [], activeTrace: [], activeText: '' })),
+    ])
     appState.sample = data.sample || sample
     appState.state = data
+    appState.chat = chatData
     appState.roundIndex = Math.max(0, (data.rounds?.length || 1) - 1)
     renderSampleSelect()
     setBusy(false, '')
     renderAll()
+
     if (data.linkedDir) {
-      attachWatchEventSource(appState.sample)
+      attachWatchStream(appState.sample)
     }
-    // 若后端该工程仍有正在跑的 DSH 会话，自动接续直播
-    const st = await api.getLiveStatus(appState.sample).catch(() => null)
-    if (st && st.running) {
-      appState.liveRunning = true
-      appState.liveTrace = st.trace || []
-      updateControls()
-      renderAuditOnly()
-      attachLiveEventSource(appState.sample)
+    if (chatData && chatData.running) {
+      appState.chatRunning = true
+      appState.activeTrace = chatData.activeTrace || []
+      appState.activeText = chatData.activeText || ''
+      renderAll()
+      attachChatStream(appState.sample)
     }
   } catch (err) {
     setBusy(false, '')
@@ -720,12 +653,10 @@ async function openImportDialog(defaultTab = 'upload') {
     try {
       const res = await api.getTemplates()
       appState.starters = res.starters || []
-      if (appState.starters.length) {
-        appState.selectedStarter = appState.starters[0].id
-      }
+      if (appState.starters.length) appState.selectedStarter = appState.starters[0].id
       renderStarterList()
     } catch (err) {
-      showDialogError('加载内置模板失败：' + err.message)
+      showDialogError('加载模板失败：' + err.message)
     }
   } else {
     renderStarterList()
@@ -753,7 +684,7 @@ function setPendingUploadFile(file) {
     label.textContent = `${file.name}（${kb} KB）`
     $('#uploadDropzone').classList.add('has-file')
   } else {
-    label.textContent = '拖拽或选择本地 .tex 源码 / .zip 模板压缩包'
+    label.textContent = '拖拽或选择本地 .tex 文件 / .zip 模板压缩包'
     $('#uploadDropzone').classList.remove('has-file')
   }
 }
@@ -773,23 +704,13 @@ async function handleUploadSubmit(ev) {
   submitBtn.textContent = autoCompile ? '导入并编译中…' : '导入中…'
   try {
     const contentBase64 = await readFileAsBase64(file)
-    const data = await api.importProject({
-      name,
-      filename: file.name,
-      contentBase64,
-      autoCompile,
-    })
+    const data = await api.importProject({ name, filename: file.name, contentBase64, autoCompile })
     $('#importDialog').close()
     setPendingUploadFile(null)
     $('#uploadFileInput').value = ''
     $('#uploadProjectName').value = ''
     await refreshSampleList(data.sample)
-    appState.state = data
-    appState.roundIndex = Math.max(0, (data.rounds?.length || 1) - 1)
-    editor.resetDraft()
-    setInspectorTab('audit')
-    setBusy(false, autoCompile ? '已导入并建立 R0' : '已导入工程')
-    renderAll()
+    await loadState(data.sample)
   } catch (err) {
     showDialogError(err.message)
   } finally {
@@ -803,7 +724,7 @@ async function handleStarterSubmit(ev) {
   showDialogError('')
   const submitBtn = $('#starterSubmit')
   submitBtn.disabled = true
-  submitBtn.textContent = '创建并编译中…'
+  submitBtn.textContent = '导入并编译中…'
   try {
     const data = await api.createFromTemplate({
       templateId: appState.selectedStarter,
@@ -815,17 +736,12 @@ async function handleStarterSubmit(ev) {
     $('#starterTitle').value = ''
     $('#starterAuthor').value = ''
     await refreshSampleList(data.sample)
-    appState.state = data
-    appState.roundIndex = Math.max(0, (data.rounds?.length || 1) - 1)
-    editor.resetDraft()
-    setInspectorTab('audit')
-    setBusy(false, '模板已编译就绪')
-    renderAll()
+    await loadState(data.sample)
   } catch (err) {
     showDialogError(err.message)
   } finally {
     submitBtn.disabled = false
-    submitBtn.textContent = '创建并编译'
+    submitBtn.textContent = '导入并编译'
   }
 }
 
@@ -839,7 +755,7 @@ async function handleWatchSubmit(ev) {
   }
   const submitBtn = $('#watchSubmit')
   submitBtn.disabled = true
-  submitBtn.textContent = '挂载并初始化中…'
+  submitBtn.textContent = '连接中…'
   try {
     const data = await api.attachLocalDir({
       dirPath,
@@ -852,21 +768,12 @@ async function handleWatchSubmit(ev) {
     $('#watchEntryInput').value = ''
     $('#watchNameInput').value = ''
     await refreshSampleList(data.sample)
-    appState.sample = data.sample
-    appState.state = data
-    appState.roundIndex = Math.max(0, (data.rounds?.length || 1) - 1)
-    appState.liveTrace = []
-    appState.liveSource = null
-    editor.resetDraft()
-    setInspectorTab('audit')
-    setBusy(false, '已挂载实时监听')
-    renderAll()
-    attachWatchEventSource(data.sample)
+    await loadState(data.sample)
   } catch (err) {
     showDialogError(err.message)
   } finally {
     submitBtn.disabled = false
-    submitBtn.textContent = '挂载并实时监听'
+    submitBtn.textContent = '连接并同步'
   }
 }
 
@@ -876,54 +783,36 @@ async function refreshDoctor(openModal = false) {
   const dialog = $('#doctorDialog')
   const body = $('#doctorBody')
   if (openModal) {
-    body.textContent = '正在探测本机编译环境…'
+    body.textContent = '正在检测本机环境…'
     dialog.showModal()
   }
   try {
     const doc = await api.getDoctor()
-    appState.dshAvailable = Boolean(doc.dsh?.available)
+    const dshOk = Boolean(doc.dsh?.available)
     dot.className = 'env-dot ' + (doc.ok ? 'ok' : 'warn')
-    const tplCount = (doc.templates || []).length
-    label.textContent = doc.ok
-      ? (appState.dshAvailable ? `DSH + MiKTeX · ${tplCount} 模板` : `MiKTeX · ${tplCount} 模板`)
-      : '环境未就绪'
+    label.textContent = doc.ok ? (dshOk ? 'DSH · MiKTeX 就绪' : 'MiKTeX 就绪') : '环境未就绪'
 
     if (openModal) {
-      const stdSet = new Set(['article', 'report', 'book', 'ctexart', 'ctexrep', 'ctexbook'])
-      const venueTpls = (doc.templates || []).filter((id) => !stdSet.has(id))
-      const stdTpls = (doc.templates || []).filter((id) => stdSet.has(id))
       const lmk = doc.latex?.latexmk
       const engines = Object.keys(doc.latex?.engines || {}).filter((k) => doc.latex.engines[k])
-      const dshText = doc.dsh?.available
-        ? `dsh ${doc.dsh.version || ''} · profile=${doc.dsh.profile} · ${doc.dsh.pluginMounted ? '插件已挂载' : '已联通'}`
-        : `未联通（${doc.dsh?.reason || '未检测到 dsh'}）`
+      const dshText = dshOk
+        ? `dsh ${doc.dsh.version || ''} · ${doc.dsh.pluginMounted ? '插件已就绪' : '已连接'}`
+        : `未连接（${doc.dsh?.reason || '未检测到 dsh'}）`
       body.innerHTML = `
         <table class="swiss-table">
           <tbody>
             <tr><th>DeepSeek Harness</th><td>${esc(dshText)}</td></tr>
-            <tr><th>TeX 发行版</th><td>${esc(doc.latex?.version || 'MiKTeX')}</td></tr>
-            <tr><th>可用编译引擎</th><td>${esc(engines.join(' / ') || 'pdflatex')}</td></tr>
-            <tr><th>编译驱动</th><td>${lmk?.usable ? esc(lmk.version) : '内置多趟收敛驱动'}</td></tr>
-            <tr><th>本地页图渲染</th><td>${doc.poppler?.pdftoppm ? 'Poppler (pdftoppm) · 零外部上传' : 'MiKTeX Ghostscript'}</td></tr>
-            <tr><th>桥接运行时</th><td>Node ${esc(doc.node?.version || '')} · 零运行时依赖</td></tr>
+            <tr><th>TeX 引擎</th><td>${esc(doc.latex?.version || 'MiKTeX')}（${esc(engines.join(' / ') || 'pdflatex')}）</td></tr>
+            <tr><th>编译驱动</th><td>${lmk?.usable ? esc(lmk.version) : '多趟收敛驱动'}</td></tr>
+            <tr><th>本地渲染</th><td>${doc.poppler?.pdftoppm ? 'Poppler (pdftoppm) · 本地离线' : 'MiKTeX Ghostscript'}</td></tr>
           </tbody>
         </table>
-        <div class="tpl-columns">
-          <div>
-            <div class="eyebrow"><span>会议与期刊模板（${venueTpls.length}）</span></div>
-            <div class="tpl-list">${venueTpls.map((id) => `<span>${esc(id)}</span>`).join('')}</div>
-          </div>
-          <div>
-            <div class="eyebrow"><span>标准文档类兜底（${stdTpls.length}）</span></div>
-            <div class="tpl-list std">${stdTpls.map((id) => `<span>${esc(id)}</span>`).join('')}</div>
-          </div>
-        </div>
       `
     }
   } catch (err) {
     dot.className = 'env-dot warn'
-    label.textContent = '体检异常'
-    if (openModal) body.textContent = '体检失败：' + err.message
+    label.textContent = '环境异常'
+    if (openModal) body.textContent = '环境检测失败：' + err.message
   }
 }
 
@@ -974,26 +863,23 @@ async function boot() {
   $('#btnImport').addEventListener('click', () => openImportDialog('upload'))
   $('#btnDeleteProject').addEventListener('click', runDeleteCurrentProject)
   $('#btnDoctor').addEventListener('click', () => refreshDoctor(true))
-  $('#btnPrimary').addEventListener('click', () => {
-    const act = $('#btnPrimary').dataset.action
-    if (act === 'live') runLiveDsh()
-    else if (act === 'stop-live') runStopLiveDsh()
-    else if (act === 'fix') runFix()
-    else if (act === 'edit') openSourceEditor()
-    else runCompile()
-  })
-  $('#btnSecondary').addEventListener('click', runCompile)
-  $('#btnRollback').addEventListener('click', runRollback)
-  $('#modeSelect').addEventListener('change', () => {
-    updateControls()
-    renderAuditOnly()
-  })
+  $('#btnCompile').addEventListener('click', runCompile)
 
   document.querySelectorAll('[data-insp-tab]').forEach((btn) => {
     btn.addEventListener('click', () => setInspectorTab(btn.dataset.inspTab))
   })
 
   $('#sampleSelect').addEventListener('change', (ev) => loadState(ev.target.value))
+
+  // 从窄屏拉宽到三栏布局时，若当前停留在「源码」标签则自动切回「DSH 对话」，避免右侧出现空白
+  const wideMq = window.matchMedia('(min-width: 1480px)')
+  wideMq.addEventListener('change', (ev) => {
+    if (ev.matches && appState.inspectorTab === 'source') {
+      setInspectorTab('chat')
+    }
+  })
+
+  setInspectorTab('chat')
 
   try {
     await refreshSampleList('wide_table')
