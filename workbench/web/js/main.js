@@ -20,6 +20,10 @@ const appState = {
   roundIndex: 0,
   inspectorTab: 'audit', // 'audit' | 'source'
   busy: false,
+  dshAvailable: false,
+  instruction: '',
+  liveProgress: null,
+  progressTimer: null,
   starters: [],
   selectedStarter: 'ctexart_cn',
   pendingFile: null,
@@ -82,7 +86,17 @@ function updateControls() {
   const hasRounds = rounds.length > 0
   const hasPresets = Boolean(state?.hasPresets)
   const isCustomProject = state?.source === 'project'
-  const mode = $('#modeSelect').value
+  const modeSel = $('#modeSelect')
+  const presetOpt = modeSel.querySelector('option[value="preset"]')
+
+  if (presetOpt) {
+    presetOpt.disabled = !hasPresets
+    presetOpt.textContent = hasPresets ? '离线预设演示' : '离线预设（仅内置样例）'
+  }
+  if (!hasPresets && modeSel.value === 'preset') {
+    modeSel.value = 'dsh'
+  }
+  const mode = modeSel.value
 
   const primary = $('#btnPrimary')
   const secondary = $('#btnSecondary')
@@ -93,14 +107,10 @@ function updateControls() {
     primary.innerHTML = `${icons.play(12)}<span>编译原稿</span>`
     primary.dataset.action = 'compile'
     secondary.classList.add('hidden')
-  } else if (hasPresets || mode === 'llm') {
-    primary.innerHTML = `${icons.step(13)}<span>修一轮</span>`
-    primary.dataset.action = 'fix'
-    secondary.innerHTML = `${icons.refresh(12)}<span>重编</span>`
-    secondary.classList.remove('hidden')
   } else {
-    primary.innerHTML = `${icons.edit(12)}<span>编辑源码</span>`
-    primary.dataset.action = 'edit'
+    const ctaText = mode === 'dsh' ? 'DSH 修一轮' : (mode === 'llm' ? '模型修一轮' : '预设修一轮')
+    primary.innerHTML = `${icons.step(13)}<span>${ctaText}</span>`
+    primary.dataset.action = 'fix'
     secondary.innerHTML = `${icons.refresh(12)}<span>重编</span>`
     secondary.classList.remove('hidden')
   }
@@ -114,8 +124,8 @@ function updateControls() {
   }
 
   delBtn.classList.toggle('hidden', !isCustomProject)
-  $('#modeSelect').classList.toggle('hidden', !hasPresets)
-  $('#modeSep').classList.toggle('hidden', !hasPresets)
+  modeSel.classList.remove('hidden')
+  $('#modeSep').classList.remove('hidden')
 
   primary.disabled = appState.busy
   secondary.disabled = appState.busy
@@ -123,7 +133,48 @@ function updateControls() {
   delBtn.disabled = appState.busy
   $('#btnImport').disabled = appState.busy
   $('#sampleSelect').disabled = appState.busy
-  $('#modeSelect').disabled = appState.busy
+  modeSel.disabled = appState.busy
+}
+
+function startProgressPolling(sample) {
+  stopProgressPolling()
+  appState.liveProgress = { active: true, stage: '已提交任务', detail: '等待后端响应…', elapsedSec: 0 }
+  renderAuditOnly()
+  const poll = async () => {
+    try {
+      const snap = await api.getProgress(sample)
+      if (!appState.busy) return
+      if (snap && snap.active) {
+        appState.liveProgress = snap
+        const txt = `${snap.stage} · ${snap.elapsedSec}s`
+        $('#statusNotice').innerHTML = `<span class="spinner" aria-hidden="true"></span><span>${esc(txt)}</span>`
+        renderAuditOnly()
+      }
+    } catch {
+      /* ignore transient poll error */
+    }
+  }
+  appState.progressTimer = window.setInterval(poll, 700)
+}
+
+function stopProgressPolling() {
+  if (appState.progressTimer !== null) {
+    window.clearInterval(appState.progressTimer)
+    appState.progressTimer = null
+  }
+  appState.liveProgress = null
+}
+
+function renderAuditOnly() {
+  panel.render($('#auditPane'), appState.state, appState.roundIndex, {
+    onJumpLine: jumpToSourceLine,
+    mode: $('#modeSelect').value,
+    busy: appState.busy,
+    instruction: appState.instruction,
+    onInstructionChange: (val) => { appState.instruction = val },
+    onRunFix: runFix,
+    liveProgress: appState.liveProgress,
+  })
 }
 
 function setInspectorTab(tab) {
@@ -243,7 +294,7 @@ function renderAll() {
 
   renderRoundStepper()
   viewer.render($('#proofPane'), appState.state, appState.roundIndex)
-  panel.render($('#auditPane'), appState.state, appState.roundIndex, { onJumpLine: jumpToSourceLine })
+  renderAuditOnly()
   renderEditors()
   updateControls()
 }
@@ -261,8 +312,10 @@ async function refreshSampleList(selectId = null) {
 async function runCompile() {
   clearError()
   setBusy(true, 'MiKTeX 编译与体检中…')
+  startProgressPolling(appState.sample)
   try {
     const data = await api.compileSample(appState.sample)
+    stopProgressPolling()
     appState.state = data
     appState.roundIndex = 0
     editor.resetDraft()
@@ -270,19 +323,26 @@ async function runCompile() {
     setBusy(false, 'R0 已就绪')
     renderAll()
   } catch (err) {
+    stopProgressPolling()
     setBusy(false, '')
     showError(err.message)
+    renderAuditOnly()
   }
 }
 
 async function runFix() {
   clearError()
   const mode = $('#modeSelect').value
-  setBusy(true, mode === 'llm' ? '模型提案与门禁校验中…' : '门禁校验与重编译中…')
+  const label = mode === 'dsh' ? '启动本机 DSH 实时修版…' : (mode === 'llm' ? '模型提案与门禁校验中…' : '门禁校验与重编译中…')
+  setBusy(true, label)
+  startProgressPolling(appState.sample)
   try {
-    const data = await api.fixSample(appState.sample, mode)
+    const instr = mode === 'preset' ? '' : appState.instruction.trim()
+    const data = await api.fixSample(appState.sample, mode, instr)
+    stopProgressPolling()
     appState.state = data
     appState.roundIndex = Math.max(0, (data.rounds?.length || 1) - 1)
+    if (instr) appState.instruction = ''
     editor.resetDraft()
     setInspectorTab('audit')
     const latest = data.rounds?.[appState.roundIndex]
@@ -290,8 +350,10 @@ async function runFix() {
     setBusy(false, blocked > 0 ? `已拦停 ${blocked} 次违规` : `已生成 R${latest?.round ?? 0}`)
     renderAll()
   } catch (err) {
+    stopProgressPolling()
     setBusy(false, '')
     showError(err.message)
+    renderAuditOnly()
   }
 }
 
@@ -545,9 +607,12 @@ async function refreshDoctor(openModal = false) {
   }
   try {
     const doc = await api.getDoctor()
+    appState.dshAvailable = Boolean(doc.dsh?.available)
     dot.className = 'env-dot ' + (doc.ok ? 'ok' : 'warn')
     const tplCount = (doc.templates || []).length
-    label.textContent = doc.ok ? `MiKTeX · ${tplCount} 模板` : '环境未就绪'
+    label.textContent = doc.ok
+      ? (appState.dshAvailable ? `DSH + MiKTeX · ${tplCount} 模板` : `MiKTeX · ${tplCount} 模板`)
+      : '环境未就绪'
 
     if (openModal) {
       const stdSet = new Set(['article', 'report', 'book', 'ctexart', 'ctexrep', 'ctexbook'])
@@ -555,9 +620,13 @@ async function refreshDoctor(openModal = false) {
       const stdTpls = (doc.templates || []).filter((id) => stdSet.has(id))
       const lmk = doc.latex?.latexmk
       const engines = Object.keys(doc.latex?.engines || {}).filter((k) => doc.latex.engines[k])
+      const dshText = doc.dsh?.available
+        ? `dsh ${doc.dsh.version || ''} · profile=${doc.dsh.profile} · 已联通`
+        : `未联通（${doc.dsh?.reason || '未检测到 dsh'}）`
       body.innerHTML = `
         <table class="swiss-table">
           <tbody>
+            <tr><th>DeepSeek Harness</th><td>${esc(dshText)}</td></tr>
             <tr><th>TeX 发行版</th><td>${esc(doc.latex?.version || 'MiKTeX')}</td></tr>
             <tr><th>可用编译引擎</th><td>${esc(engines.join(' / ') || 'pdflatex')}</td></tr>
             <tr><th>编译驱动</th><td>${lmk?.usable ? esc(lmk.version) : '内置多趟收敛驱动'}</td></tr>
@@ -637,7 +706,10 @@ async function boot() {
   })
   $('#btnSecondary').addEventListener('click', runCompile)
   $('#btnRollback').addEventListener('click', runRollback)
-  $('#modeSelect').addEventListener('change', updateControls)
+  $('#modeSelect').addEventListener('change', () => {
+    updateControls()
+    renderAuditOnly()
+  })
 
   document.querySelectorAll('[data-insp-tab]').forEach((btn) => {
     btn.addEventListener('click', () => setInspectorTab(btn.dataset.inspTab))

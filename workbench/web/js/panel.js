@@ -52,17 +52,26 @@ function extractJumpLine(detail) {
   return m ? Number(m[1]) : null
 }
 
-function renderEvents(events, hasPresets = true) {
+function renderEvents(events, { mode = 'dsh' } = {}) {
   if (!events || events.length === 0) {
-    const tip = hasPresets
-      ? '当前轮次尚未执行修复提案。点击右上角「修一轮」，观察门禁如何拦截违规改法并自动重试合规方案。'
-      : '当前轮次尚无修订记录。点击右上角「编辑源码」在线改稿，即可实时触发 Guard 内容保全与 Policy 反伪修复门禁校验。'
+    const tip =
+      mode === 'preset'
+        ? '当前为离线预设模式。点击右上角「修一轮」，观察门禁如何拦截违规改法并自动重试合规方案。'
+        : '点击右上角「DSH 修一轮」，本机 DeepSeek Harness 将基于上方真实编译溢出与门禁红线动态修订当前论文。'
     return `<div style="font-size:12px;color:var(--ink-muted);line-height:1.65;">${tip}</div>`
   }
   return `
     <div class="event-stream">
       ${events
         .map((ev) => {
+          const metaParts = []
+          if (ev.source === 'dsh') metaParts.push('DSH 实时')
+          if (ev.steps) metaParts.push(`${ev.steps} 步`)
+          if (ev.durationMs) metaParts.push(`${(ev.durationMs / 1000).toFixed(1)}s`)
+          const metaBadge = metaParts.length ? `<div class="event-meta tabular">${esc(metaParts.join(' · '))}</div>` : ''
+          const instrRow = ev.instruction
+            ? `<div class="event-hint">指令：${esc(ev.instruction)}</div>`
+            : ''
           if (ev.type === 'blocked') {
             const reasons = (ev.reasons || [])
               .map(
@@ -83,19 +92,25 @@ function renderEvents(events, hasPresets = true) {
                   <span class="event-title-left">${icons.slash(13)}<span>${esc(ev.name || '尝试 ' + ev.attempt)}</span></span>
                   <span class="event-verdict">BLOCKED</span>
                 </div>
+                ${metaBadge}
                 ${reasons}
                 ${diffFold}
               </article>
             `
           }
           if (ev.type === 'accepted') {
+            const copy = ev.summary
+              ? esc(ev.summary)
+              : '通过内容保全、反伪修复校验与本地重编译验证。'
             return `
               <article class="event-entry accepted">
                 <div class="event-title-row">
                   <span class="event-title-left">${icons.check(13)}<span>${esc(ev.name || '尝试 ' + ev.attempt)}</span></span>
                   <span class="event-verdict">PASSED</span>
                 </div>
-                <div class="event-copy">通过内容保全、反伪修复校验与本地重编译验证。</div>
+                ${metaBadge}
+                ${instrRow}
+                <div class="event-copy">${copy}</div>
               </article>
             `
           }
@@ -105,7 +120,7 @@ function renderEvents(events, hasPresets = true) {
                 <span class="event-title-left">${icons.alert(13)}<span>闭环结束</span></span>
                 <span class="event-verdict">DONE</span>
               </div>
-              <div class="event-copy">${esc(ev.message || '当前已无更多预设修复轮次。')}</div>
+              <div class="event-copy">${esc(ev.message || '当前已无更多修复提案。')}</div>
             </article>
           `
         })
@@ -206,7 +221,12 @@ function renderAuditSection(audit) {
   `
 }
 
-export function render(container, state, roundIndex, { onJumpLine } = {}) {
+export function render(
+  container,
+  state,
+  roundIndex,
+  { onJumpLine, mode = 'dsh', busy = false, instruction = '', onInstructionChange, onRunFix, liveProgress = null } = {}
+) {
   if (!container) return
   const rounds = state?.rounds || []
   const round = rounds[roundIndex] || null
@@ -239,8 +259,40 @@ export function render(container, state, roundIndex, { onJumpLine } = {}) {
     ? `cite ${guard.counts.cites} · label ${guard.counts.labels} · ref ${guard.counts.refs} · cap ${guard.counts.captions}`
     : '引用与标签完整'
 
+  const progressHtml =
+    liveProgress && liveProgress.active
+      ? `
+        <div class="live-progress-box" role="status" aria-live="polite">
+          <div class="live-progress-head">
+            <span class="spinner" aria-hidden="true"></span>
+            <strong>${esc(liveProgress.stage || '执行中…')}</strong>
+            <span class="tabular live-progress-time">${Number(liveProgress.elapsedSec || 0).toFixed(1)}s</span>
+          </div>
+          ${liveProgress.detail ? `<div class="live-progress-detail">${esc(liveProgress.detail)}</div>` : ''}
+        </div>
+      `
+      : ''
+
+  const intentHtml =
+    mode !== 'preset'
+      ? `
+        <div class="intent-bar">
+          <input
+            class="intent-input"
+            type="text"
+            maxlength="160"
+            value="${esc(instruction)}"
+            placeholder="可选：输入本轮排版指令（回车执行，留空自动修错）"
+            aria-label="向 DSH 下达自定义排版指令"
+            ${busy ? 'disabled' : ''}
+          />
+        </div>
+      `
+      : ''
+
   container.innerHTML = `
     <div class="audit-flow">
+      ${progressHtml}
       <!-- 1. 质量分与诊断扣分 -->
       <section class="section-block">
         <div class="eyebrow">
@@ -310,7 +362,8 @@ export function render(container, state, roundIndex, { onJumpLine } = {}) {
           <span>DECISION LOG</span>
           <span class="tabular">${(round.events || []).length} 条记录</span>
         </div>
-        ${renderEvents(round.events, state?.hasPresets !== false)}
+        ${intentHtml}
+        ${renderEvents(round.events, { mode })}
       </section>
 
       <!-- 4. 模板规范、静态 Lint 与 BibTeX 文献审计 -->
@@ -326,4 +379,17 @@ export function render(container, state, roundIndex, { onJumpLine } = {}) {
       }
     })
   })
+
+  const intentInput = container.querySelector('.intent-input')
+  if (intentInput) {
+    intentInput.addEventListener('input', () => {
+      if (typeof onInstructionChange === 'function') onInstructionChange(intentInput.value)
+    })
+    intentInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !busy && typeof onRunFix === 'function') {
+        ev.preventDefault()
+        onRunFix()
+      }
+    })
+  }
 }

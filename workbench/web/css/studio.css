@@ -1598,3 +1598,86 @@ img-comparison-slider img {
   gap: 10px;
   padding-top: 6px;
 }
+
+/* 实时阶段进度流与自定义排版指令栏（瑞士极简风格） */
+.live-progress-box {
+  padding: 11px 14px;
+  border-left: 2px solid var(--vermilion);
+  background: var(--canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.live-progress-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.live-progress-time {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.live-progress-detail {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  padding-left: 20px;
+}
+
+.intent-bar {
+  margin-bottom: 2px;
+}
+
+.intent-input {
+  width: 100%;
+  padding: 7px 2px;
+  border: none;
+  border-bottom: 1px solid var(--hairline-strong);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.intent-input::placeholder {
+  color: var(--ink-muted);
+}
+
+.intent-input:focus {
+  border-bottom-color: var(--ink);
+}
+
+.intent-input:disabled {
+  opacity: 0.45;
+}
+
+.event-meta {
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+/* 笔记本紧凑屏（<=1280px）顶栏防瞬态挤压：隐藏冗余状态文字（右侧已有实时进度框） */
+@media (max-width: 1280px) {
+  .masthead {
+    padding: 0 16px;
+    gap: 10px;
+  }
+  .masthead-left,
+  .masthead-right {
+    gap: 8px;
+  }
+  .bare-select {
+    max-width: 150px;
+  }
+  .live-status {
+    display: none;
+  }
+}

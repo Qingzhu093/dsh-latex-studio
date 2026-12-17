@@ -23,8 +23,9 @@
           <button id="btnImport" class="text-action" type="button" title="上传 .tex / .zip 模板或从内置模板新建"></button>
           <button id="btnDeleteProject" class="icon-btn hidden" type="button" title="删除当前导入的项目" aria-label="删除当前导入的项目"></button>
           <span id="modeSep" class="dot-sep" aria-hidden="true">/</span>
-          <select id="modeSelect" class="bare-select bare-select-muted" aria-label="选择修复模式">
-            <option value="preset">预设回放</option>
+          <select id="modeSelect" class="bare-select bare-select-muted" aria-label="选择修复引擎">
+            <option value="dsh">DSH 实时修复</option>
+            <option value="preset">离线预设演示</option>
             <option value="llm">环境变量模型</option>
           </select>
         </div>

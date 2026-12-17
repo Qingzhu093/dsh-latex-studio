@@ -53,14 +53,21 @@ export async function compileSample(sample) {
   })
 }
 
-export async function fixSample(sample, mode = 'preset') {
+export async function fixSample(sample, mode = 'dsh', instruction = '') {
   if (isMockMode()) {
     throw new Error('当前处于 ?mock=1 假数据模式，请去掉地址栏参数以执行真实修复。')
   }
   return requestJson('/api/fix', {
     method: 'POST',
-    body: JSON.stringify({ sample, mode }),
+    body: JSON.stringify({ sample, mode, instruction }),
   })
+}
+
+export async function getProgress(sample) {
+  if (isMockMode()) {
+    return { active: false, stage: '', detail: '', elapsedSec: 0, steps: [] }
+  }
+  return requestJson('/api/progress/' + encodeURIComponent(sample))
 }
 
 export async function rollbackSample(sample, round) {

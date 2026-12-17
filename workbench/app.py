@@ -31,6 +31,7 @@ import fixer  # noqa: E402
 import project_io  # noqa: E402
 import scoring  # noqa: E402
 import templates_catalog  # noqa: E402
+from progress import tracker  # noqa: E402
 
 DEMOS_DIR = REPO_ROOT / "demos"
 RUNS_DIR = WORKBENCH_DIR / "runs"
@@ -53,7 +54,8 @@ class SampleRequest(BaseModel):
 
 class FixRequest(BaseModel):
     sample: str
-    mode: str = "preset"
+    mode: str = "dsh"
+    instruction: str = ""
 
 
 class RollbackRequest(BaseModel):
@@ -198,79 +200,85 @@ def _compile_baseline(sample: str) -> dict[str, Any]:
     entry = meta.get("entry", "main.tex")
     page_budget = meta.get("pageBudget")
 
-    run_root = _run_dir(sample)
-    if run_root.exists():
-        shutil.rmtree(run_root)
-    work_dir = run_root / "work"
-    shutil.copytree(sample_dir, work_dir, ignore=shutil.ignore_patterns("presets", ".latex-studio"))
-
-    entry_path = work_dir / entry
-    if not entry_path.is_file():
-        raise HTTPException(status_code=400, detail=f"找不到入口文件：{entry}")
-    r0_tex = entry_path.read_text(encoding="utf-8", errors="replace")
-
+    tracker.start(sample, "准备编译沙箱", f"入口 {entry}")
     try:
-        compile_res = bridge_client.compile_project(work_dir, entry=entry, clean=True)
-        check_res = bridge_client.check_candidate(r0_tex, r0_tex, r0_tex)
-    except bridge_client.BridgeError as exc:
-        raise HTTPException(status_code=500, detail=f"编译调用失败：{exc}") from exc
+        run_root = _run_dir(sample)
+        if run_root.exists():
+            shutil.rmtree(run_root)
+        work_dir = run_root / "work"
+        shutil.copytree(sample_dir, work_dir, ignore=shutil.ignore_patterns("presets", ".latex-studio"))
 
-    audit_res = _safe_audit(work_dir, entry)
-    if page_budget is None and audit_res:
-        tpl_pages = (audit_res.get("template") or {}).get("expectedPages")
-        if isinstance(tpl_pages, int) and tpl_pages > 0:
-            page_budget = tpl_pages
+        entry_path = work_dir / entry
+        if not entry_path.is_file():
+            raise HTTPException(status_code=400, detail=f"找不到入口文件：{entry}")
+        r0_tex = entry_path.read_text(encoding="utf-8", errors="replace")
 
-    guard = check_res.get("guard", {"ok": True, "lost": []})
-    policy = check_res.get("policy", {"ok": True, "violations": []})
-    score = scoring.compute_score(compile_res, guard, policy, page_budget)
-    defects = scoring.extract_defects(compile_res)
-    page_urls, pdf_url = _archive_round_artifacts(
-        sample,
-        0,
-        compile_res.get("pages", []),
-        compile_res.get("pdfPath"),
-    )
+        tracker.update(sample, "MiKTeX 编译与渲染页图", "正在调用本地引擎与 Poppler")
+        try:
+            compile_res = bridge_client.compile_project(work_dir, entry=entry, clean=True)
+            check_res = bridge_client.check_candidate(r0_tex, r0_tex, r0_tex)
+        except bridge_client.BridgeError as exc:
+            raise HTTPException(status_code=500, detail=f"编译调用失败：{exc}") from exc
 
-    r0 = {
-        "round": 0,
-        "label": "R0 原稿",
-        "tex": r0_tex,
-        "diff": "",
-        "compile": {
-            "ok": compile_res.get("ok", False),
-            "engine": compile_res.get("engine"),
-            "via": compile_res.get("via"),
-            "durationMs": compile_res.get("durationMs"),
-            "renderBackend": compile_res.get("renderBackend"),
-            "pageCount": compile_res.get("pageCount", 0),
-            "errors": compile_res.get("errors", []),
-            "overfull": compile_res.get("overfull", []),
-            "missingCitations": compile_res.get("missingCitations", []),
-        },
-        "defects": defects,
-        "pages": page_urls,
-        "pdfUrl": pdf_url,
-        "score": score,
-        "guard": guard,
-        "policy": policy,
-        "audit": audit_res,
-        "events": [],
-    }
-    state = {
-        "sample": sample,
-        "name": meta.get("name", sample),
-        "description": meta.get("description", ""),
-        "source": source,
-        "hasPresets": _has_presets(sample_dir),
-        "entry": entry,
-        "pageBudget": page_budget,
-        "sourceTex": r0_tex,
-        "currentRound": 0,
-        "rounds": [r0],
-    }
-    _save_state(sample, state)
-    return state
+        tracker.update(sample, "模板规范与文献审计", "正在运行 Lint 与 BibTeX 对账")
+        audit_res = _safe_audit(work_dir, entry)
+        if page_budget is None and audit_res:
+            tpl_pages = (audit_res.get("template") or {}).get("expectedPages")
+            if isinstance(tpl_pages, int) and tpl_pages > 0:
+                page_budget = tpl_pages
+
+        guard = check_res.get("guard", {"ok": True, "lost": []})
+        policy = check_res.get("policy", {"ok": True, "violations": []})
+        score = scoring.compute_score(compile_res, guard, policy, page_budget)
+        defects = scoring.extract_defects(compile_res)
+        page_urls, pdf_url = _archive_round_artifacts(
+            sample,
+            0,
+            compile_res.get("pages", []),
+            compile_res.get("pdfPath"),
+        )
+
+        r0 = {
+            "round": 0,
+            "label": "R0 原稿",
+            "tex": r0_tex,
+            "diff": "",
+            "compile": {
+                "ok": compile_res.get("ok", False),
+                "engine": compile_res.get("engine"),
+                "via": compile_res.get("via"),
+                "durationMs": compile_res.get("durationMs"),
+                "renderBackend": compile_res.get("renderBackend"),
+                "pageCount": compile_res.get("pageCount", 0),
+                "errors": compile_res.get("errors", []),
+                "overfull": compile_res.get("overfull", []),
+                "missingCitations": compile_res.get("missingCitations", []),
+            },
+            "defects": defects,
+            "pages": page_urls,
+            "pdfUrl": pdf_url,
+            "score": score,
+            "guard": guard,
+            "policy": policy,
+            "audit": audit_res,
+            "events": [],
+        }
+        state = {
+            "sample": sample,
+            "name": meta.get("name", sample),
+            "description": meta.get("description", ""),
+            "source": source,
+            "hasPresets": _has_presets(sample_dir),
+            "entry": entry,
+            "pageBudget": page_budget,
+            "sourceTex": r0_tex,
+            "currentRound": 0,
+            "rounds": [r0],
+        }
+        _save_state(sample, state)
+        return state
+    finally:
+        tracker.finish(sample, "R0 已就绪")
 
 
 def _build_gate_reasons(guard: dict[str, Any], policy: dict[str, Any]) -> list[dict[str, Any]]:
@@ -461,9 +469,17 @@ def api_delete_project(project_id: str) -> dict[str, Any]:
 @app.get("/api/doctor")
 def api_doctor() -> dict[str, Any]:
     try:
-        return bridge_client.probe_doctor()
+        res = bridge_client.probe_doctor()
+        res["dsh"] = fixer.probe_dsh_cli()
+        return res
     except bridge_client.BridgeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/progress/{sample}")
+def api_progress(sample: str) -> dict[str, Any]:
+    _validate_sample_id(sample)
+    return tracker.snapshot(sample)
 
 
 @app.get("/api/state")
@@ -502,66 +518,214 @@ def api_fix(req: FixRequest) -> dict[str, Any]:
     events: list[dict[str, Any]] = []
     last_feedback: str | None = None
     max_attempts = 3
+    prev_score_total = int((prev_round.get("score") or {}).get("total") or 0)
+    prev_overfull_count = len((prev_round.get("compile") or {}).get("overfull") or [])
+    prev_compile_ok = bool((prev_round.get("compile") or {}).get("ok"))
+    # 动态模式下在一次「修一轮」内部支持基于真实新编译日志的增量精修（最多 3 次尝试并择优保留最高分）
+    working_tex = prev_tex
+    working_defects = prev_round.get("defects") or scoring.extract_defects(prev_round["compile"])
+    working_audit = prev_round.get("audit")
+    best_valid: dict[str, Any] | None = None
 
-    for attempt in range(1, max_attempts + 1):
-        try:
-            proposal = fixer.propose_fix(
-                sample_dir=sample_dir,
-                round_no=next_round_no,
-                attempt=attempt,
-                tex=prev_tex,
-                defects=prev_round.get("defects") or scoring.extract_defects(prev_round["compile"]),
-                mode=req.mode,
-                feedback=last_feedback,
-            )
-        except fixer.FixerError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    def _overfull_total_pt(c_res: dict[str, Any]) -> float:
+        return sum(float(o.get("amountPt") or 0.0) for o in (c_res.get("overfull") or []))
 
-        if proposal is None:
-            break
+    def _is_better_candidate(cand: dict[str, Any], incumbent: dict[str, Any] | None) -> bool:
+        if incumbent is None:
+            return True
+        c_score = int((cand["score"] or {}).get("total") or 0)
+        i_score = int((incumbent["score"] or {}).get("total") or 0)
+        if c_score != i_score:
+            return c_score > i_score
+        return _overfull_total_pt(cand["compile_res"]) < _overfull_total_pt(incumbent["compile_res"])
 
-        cand_tex: str = proposal["tex"]
-        cand_name: str = proposal["name"]
-        cand_diff = scoring.make_unified_diff(prev_tex, cand_tex, fromfile=f"R{next_round_no - 1}", tofile=f"attempt{attempt}")
+    mode_label = {"dsh": "DSH 实时修版", "preset": "离线预设回放", "llm": "环境变量模型"}.get(req.mode, req.mode)
+    tracker.start(req.sample, f"准备 {mode_label}", f"目标轮次 R{next_round_no}")
 
-        try:
-            check_res = bridge_client.check_candidate(r0_tex, prev_tex, cand_tex)
-        except bridge_client.BridgeError as exc:
-            raise HTTPException(status_code=500, detail=f"门禁检查失败：{exc}") from exc
-
-        guard = check_res.get("guard", {"ok": True, "lost": []})
-        policy = check_res.get("policy", {"ok": True, "violations": []})
-
-        if guard.get("ok") and policy.get("ok"):
-            entry_path.write_text(cand_tex, encoding="utf-8")
+    try:
+        for attempt in range(1, max_attempts + 1):
+            tracker.update(req.sample, f"{mode_label} · 提案 {attempt}/{max_attempts}", "正在生成候选修改")
             try:
-                compile_res = bridge_client.compile_project(work_dir, entry=entry, clean=False)
-            except bridge_client.BridgeError as exc:
-                entry_path.write_text(prev_tex, encoding="utf-8")
-                raise HTTPException(status_code=500, detail=f"重编译失败：{exc}") from exc
-
-            if not compile_res.get("ok"):
-                entry_path.write_text(prev_tex, encoding="utf-8")
-                reasons = [
-                    {"kind": "compile", "id": "compile-error", "line": e.get("line"), "message": e.get("message", "编译失败")}
-                    for e in (compile_res.get("errors") or [{"line": None, "message": "编译未通过"}])
-                ]
-                events.append(
-                    {
-                        "type": "blocked",
-                        "attempt": attempt,
-                        "name": cand_name,
-                        "source": proposal.get("source", req.mode),
-                        "reasons": reasons,
-                        "diff": cand_diff,
-                    }
+                proposal = fixer.propose_fix(
+                    sample_dir=sample_dir,
+                    round_no=next_round_no,
+                    attempt=attempt,
+                    tex=working_tex,
+                    defects=working_defects,
+                    mode=req.mode,
+                    feedback=last_feedback,
+                    work_dir=work_dir,
+                    entry=entry,
+                    audit=working_audit,
+                    instruction=req.instruction,
+                    on_progress=lambda st, dt: tracker.update(req.sample, st, dt),
                 )
-                last_feedback = "; ".join(r["message"] for r in reasons)
-                continue
+            except fixer.FixerError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-            audit_res = _safe_audit(work_dir, entry)
-            score = scoring.compute_score(compile_res, guard, policy, page_budget)
-            defects = scoring.extract_defects(compile_res)
+            if proposal is None:
+                break
+
+            cand_tex: str = proposal["tex"]
+            cand_name: str = proposal["name"]
+            cand_diff = scoring.make_unified_diff(prev_tex, cand_tex, fromfile=f"R{next_round_no - 1}", tofile=f"attempt{attempt}")
+
+            tracker.update(req.sample, "执行双道硬门禁校验", "Guard 内容保全 + Policy 反伪修复")
+            try:
+                check_res = bridge_client.check_candidate(r0_tex, prev_tex, cand_tex)
+            except bridge_client.BridgeError as exc:
+                raise HTTPException(status_code=500, detail=f"门禁检查失败：{exc}") from exc
+
+            guard = check_res.get("guard", {"ok": True, "lost": []})
+            policy = check_res.get("policy", {"ok": True, "violations": []})
+
+            if guard.get("ok") and policy.get("ok"):
+                entry_path.write_text(cand_tex, encoding="utf-8")
+                tracker.update(req.sample, "门禁通过 · MiKTeX 重编译中", "正在编译并渲染新页图")
+                try:
+                    compile_res = bridge_client.compile_project(work_dir, entry=entry, clean=False)
+                except bridge_client.BridgeError as exc:
+                    entry_path.write_text(prev_tex, encoding="utf-8")
+                    raise HTTPException(status_code=500, detail=f"重编译失败：{exc}") from exc
+
+                if not compile_res.get("ok"):
+                    entry_path.write_text(prev_tex, encoding="utf-8")
+                    reasons = [
+                        {"kind": "compile", "id": "compile-error", "line": e.get("line"), "message": e.get("message", "编译失败")}
+                        for e in (compile_res.get("errors") or [{"line": None, "message": "编译未通过"}])
+                    ]
+                    events.append(
+                        {
+                            "type": "blocked",
+                            "attempt": attempt,
+                            "name": cand_name,
+                            "source": proposal.get("source", req.mode),
+                            "summary": proposal.get("summary", ""),
+                            "steps": proposal.get("steps"),
+                            "durationMs": proposal.get("durationMs"),
+                            "reasons": reasons,
+                            "diff": cand_diff,
+                        }
+                    )
+                    last_feedback = "; ".join(r["message"] for r in reasons)
+                    tracker.update(req.sample, "编译报错已回退", f"准备携带报错信息重试（{attempt + 1}/{max_attempts}）")
+                    continue
+
+                tracker.update(req.sample, "审计与质量打分", "模板体检、BibTeX 对账与质量评估")
+                audit_res = _safe_audit(work_dir, entry)
+                score = scoring.compute_score(compile_res, guard, policy, page_budget)
+                defects = scoring.extract_defects(compile_res)
+                new_score_total = int(score.get("total") or 0)
+                new_overfull = compile_res.get("overfull") or []
+
+                cand_bundle = {
+                    "tex": cand_tex,
+                    "name": cand_name,
+                    "proposal": proposal,
+                    "compile_res": compile_res,
+                    "audit_res": audit_res,
+                    "score": score,
+                    "defects": defects,
+                    "guard": guard,
+                    "policy": policy,
+                    "attempt": attempt,
+                }
+                if _is_better_candidate(cand_bundle, best_valid):
+                    best_valid = cand_bundle
+
+                # 动态模式退化/残余溢出自检：若出现分数下降或仍有未清零的 Overfull，且还有剩余尝试次数，
+                # 则直接把最新真实 MiKTeX 溢出日志反馈给 DSH/LLM 做增量二次精修，不把半成品/退化版提前落盘。
+                needs_refine = (
+                    req.mode in ("dsh", "llm")
+                    and attempt < max_attempts
+                    and (
+                        (prev_compile_ok and new_score_total < prev_score_total)
+                        or (len(new_overfull) > 0 and (prev_overfull_count > 0 or new_score_total < 100))
+                    )
+                )
+                if needs_refine:
+                    ov_lines = "; ".join(
+                        f"第 {o.get('line')} 行超出 {o.get('amountPt')}pt"
+                        for o in new_overfull[:6]
+                    )
+                    reasons = [
+                        {
+                            "kind": "quality",
+                            "id": "residual-overfull",
+                            "line": (new_overfull[0].get("line") if new_overfull else None),
+                            "message": f"编译通过但仍残留 {len(new_overfull)} 处溢出（当前得分 {new_score_total}，基线 {prev_score_total}）：{ov_lines}",
+                            "hint": "对窄列 tabularx 请配合 \\small、\\setlength{\\tabcolsep}{2pt} 或 3pt 与 >{\\raggedright\\arraybackslash}X，必要时适度精简表头用词或改用 table*。",
+                        }
+                    ]
+                    events.append(
+                        {
+                            "type": "blocked",
+                            "attempt": attempt,
+                            "name": f"{cand_name}（触发质量自检重试）",
+                            "source": proposal.get("source", req.mode),
+                            "summary": proposal.get("summary", ""),
+                            "steps": proposal.get("steps"),
+                            "durationMs": proposal.get("durationMs"),
+                            "reasons": reasons,
+                            "diff": cand_diff,
+                        }
+                    )
+                    # 基于当前已合规编译通过的版本继续增量精修，避免从头重复改
+                    working_tex = cand_tex
+                    working_defects = defects
+                    working_audit = audit_res
+                    last_feedback = (
+                        f"上一版修改编译通过，但 MiKTeX 仍报告 {len(new_overfull)} 处 Overfull（{ov_lines}），"
+                        f"得分 {new_score_total}/100。请保留已完成的合理改动，进一步收紧列间距（\\setlength{{\\tabcolsep}}{{2pt}}）、"
+                        "加 \\small 与 >{\\raggedright\\arraybackslash}X（或改用 @{} 消除首尾留白、双栏用 table*），将 Overfull 彻底清零至 0。"
+                    )
+                    tracker.update(
+                        req.sample,
+                        "质量自检发现残余溢出",
+                        f"当前 {new_score_total} 分（余 {len(new_overfull)} 处），回传日志自动精修（{attempt + 1}/{max_attempts}）",
+                    )
+                    continue
+
+                # 已收敛或非动态模式：立即落盘归档
+                best_valid = cand_bundle
+                break
+
+            reasons = _build_gate_reasons(guard, policy)
+            events.append(
+                {
+                    "type": "blocked",
+                    "attempt": attempt,
+                    "name": cand_name,
+                    "source": proposal.get("source", req.mode),
+                    "summary": proposal.get("summary", ""),
+                    "steps": proposal.get("steps"),
+                    "durationMs": proposal.get("durationMs"),
+                    "reasons": reasons,
+                    "diff": cand_diff,
+                }
+            )
+            last_feedback = "; ".join(f"[{r['id']}] {r['message']}" for r in reasons)
+            tracker.update(req.sample, "安全门禁已红牌拦截", f"携带拦截反馈自动重试（{attempt + 1}/{max_attempts}）")
+
+        if best_valid is not None:
+            cand_tex = best_valid["tex"]
+            cand_name = best_valid["name"]
+            proposal = best_valid["proposal"]
+            compile_res = best_valid["compile_res"]
+            audit_res = best_valid["audit_res"]
+            score = best_valid["score"]
+            defects = best_valid["defects"]
+            guard = best_valid["guard"]
+            policy = best_valid["policy"]
+
+            # 确保磁盘与归档产物严格对应最佳候选版本
+            if entry_path.read_text(encoding="utf-8", errors="replace") != cand_tex:
+                entry_path.write_text(cand_tex, encoding="utf-8")
+                compile_res = bridge_client.compile_project(work_dir, entry=entry, clean=False)
+                audit_res = _safe_audit(work_dir, entry)
+                score = scoring.compute_score(compile_res, guard, policy, page_budget)
+                defects = scoring.extract_defects(compile_res)
+
             page_urls, pdf_url = _archive_round_artifacts(
                 req.sample,
                 next_round_no,
@@ -573,9 +737,13 @@ def api_fix(req: FixRequest) -> dict[str, Any]:
             events.append(
                 {
                     "type": "accepted",
-                    "attempt": attempt,
+                    "attempt": best_valid["attempt"],
                     "name": cand_name,
                     "source": proposal.get("source", req.mode),
+                    "summary": proposal.get("summary", ""),
+                    "steps": proposal.get("steps"),
+                    "durationMs": proposal.get("durationMs"),
+                    "instruction": req.instruction.strip() or None,
                 }
             )
             short_title = cand_name.split("：", 1)[-1] if "：" in cand_name else cand_name
@@ -609,29 +777,19 @@ def api_fix(req: FixRequest) -> dict[str, Any]:
             _save_state(req.sample, state)
             return state
 
-        reasons = _build_gate_reasons(guard, policy)
-        events.append(
+        entry_path.write_text(prev_tex, encoding="utf-8")
+        prev_events = prev_round.setdefault("events", [])
+        prev_events.extend(events)
+        prev_events.append(
             {
-                "type": "blocked",
-                "attempt": attempt,
-                "name": cand_name,
-                "source": proposal.get("source", req.mode),
-                "reasons": reasons,
-                "diff": cand_diff,
+                "type": "no_candidate",
+                "message": "本轮未产生新的合规修改（已无更多预设，或实时修改未变动/均未通过门禁）。",
             }
         )
-        last_feedback = "; ".join(f"[{r['id']}] {r['message']}" for r in reasons)
-
-    prev_events = prev_round.setdefault("events", [])
-    prev_events.extend(events)
-    prev_events.append(
-        {
-            "type": "no_candidate",
-            "message": "已无更多预设修复轮次（或全部候选均未通过门禁检查）。",
-        }
-    )
-    _save_state(req.sample, state)
-    return state
+        _save_state(req.sample, state)
+        return state
+    finally:
+        tracker.finish(req.sample, "完成")
 
 
 @app.post("/api/edit")
