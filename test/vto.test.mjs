@@ -43,6 +43,8 @@ import {
   simpleDiff,
   loadTaxonomy,
   collectTexSources,
+  sectionAt,
+  semanticEditCheck,
   inferColumnType,
   findImagePath,
   makeCallReadPdf,
@@ -975,4 +977,34 @@ test('state: an empty/missing .aux is NOT treated as convergence (multi-pass bui
   assert.notEqual(populated, '', 'a populated .aux must fingerprint to something non-empty')
   assert.notEqual(populated, empty)
 })
+
+test('vto: sectionAt exits abstract at \\end{abstract} and recognizes Chinese / generic sections', () => {
+  const doc = [
+    '\\begin{abstract}',
+    '摘要内容文本。',
+    '\\end{abstract}',
+    '\\section{样本监测数据}',
+    '\\begin{tabular}{llllrr}',
+    '\\section{致谢}',
+    '感谢项目组成员。',
+    '\\bibliographystyle{plain}',
+    '\\bibliography{refs}',
+  ].join('\n')
+
+  assert.equal(sectionAt(doc, doc.indexOf('摘要内容文本')), 'abstract')
+  assert.equal(sectionAt(doc, doc.indexOf('\\begin{tabular}')), null)
+  assert.equal(sectionAt(doc, doc.indexOf('感谢项目组成员')), 'acknowledgments')
+  assert.equal(sectionAt(doc, doc.indexOf('\\bibliography{refs}')), null)
+
+  // 正文表格修改不应被误判成编辑 abstract
+  const okCheck = semanticEditCheck(doc, [{ find: '\\begin{tabular}{llllrr}', replace: '\\begin{tabularx}{\\linewidth}{lX}' }])
+  assert.equal(okCheck.blockers.length, 0)
+
+  // 真正落在 abstract 或致谢内部的编辑必须继续被拦截
+  const absCheck = semanticEditCheck(doc, [{ find: '摘要内容文本。', replace: '改写摘要。' }])
+  assert.equal(absCheck.blockers.length, 1)
+  const ackCheck = semanticEditCheck(doc, [{ find: '感谢项目组成员。', replace: '修改致谢。' }])
+  assert.equal(ackCheck.blockers.length, 1)
+})
+
 
