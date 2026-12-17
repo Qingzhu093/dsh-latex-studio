@@ -1,7 +1,10 @@
-"""LaTeX Studio 可视化工作台后端（FastAPI，WS-1）。
+"""LaTeX Studio 可视化工作台后端（FastAPI）。
 
-提供 5 个核心操作接口（samples / state / compile / fix / rollback）以及 1 个只读环境体检接口（doctor），
-并托管 workbench/web 零构建前端静态页面。
+提供完整实用闭环接口：
+- 样例与用户项目：GET /api/samples, GET /api/templates, POST /api/projects/from-template,
+  POST /api/projects/import, DELETE /api/projects/{project_id}
+- 编译与 VTO 闭环：GET /api/state, POST /api/compile, POST /api/fix, POST /api/edit, POST /api/rollback
+- 导出与体检：GET /api/export/{sample}/pdf, GET /api/export/{sample}/tex, GET /api/doctor
 """
 
 from __future__ import annotations
@@ -9,11 +12,12 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -24,16 +28,23 @@ if str(WORKBENCH_DIR) not in sys.path:
 
 import bridge_client  # noqa: E402
 import fixer  # noqa: E402
+import project_io  # noqa: E402
 import scoring  # noqa: E402
+import templates_catalog  # noqa: E402
 
 DEMOS_DIR = REPO_ROOT / "demos"
 RUNS_DIR = WORKBENCH_DIR / "runs"
+PROJECTS_DIR = RUNS_DIR / "_projects"
 WEB_DIR = WORKBENCH_DIR / "web"
 FIXTURES_DIR = WORKBENCH_DIR / "fixtures"
+TEMPLATES_JSON = REPO_ROOT / "lib" / "data" / "templates.json"
 
 RUNS_DIR.mkdir(parents=True, exist_ok=True)
+PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="dsh-latex-studio Visual Workbench", version="0.5.0")
+_DEMO_ORDER = ("wide_table", "chinese_ctex", "ieee_twocol")
+
+app = FastAPI(title="dsh-latex-studio Visual Workbench", version="0.6.0")
 
 
 class SampleRequest(BaseModel):
@@ -50,20 +61,54 @@ class RollbackRequest(BaseModel):
     round: int
 
 
-def _safe_sample_dir(sample: str) -> Path:
-    """校验样例 ID 仅包含安全字符且存在于 demos/ 中。"""
-    if not sample or any(ch in sample for ch in ("/", "\\", "..")) or not all(
-        ch.isalnum() or ch in ("_", "-") for ch in sample
+class EditRequest(BaseModel):
+    sample: str
+    tex: str
+    label: str = "手动修订"
+
+
+class TemplateCreateRequest(BaseModel):
+    templateId: str
+    title: str | None = None
+    author: str | None = None
+    autoCompile: bool = True
+
+
+class ImportProjectRequest(BaseModel):
+    name: str | None = None
+    filename: str
+    contentBase64: str
+    autoCompile: bool = True
+
+
+def _validate_sample_id(sample: str) -> None:
+    if (
+        not sample
+        or sample.startswith("_")
+        or any(ch in sample for ch in ("/", "\\", ".."))
+        or not all(ch.isalnum() or ch in ("_", "-") for ch in sample)
     ):
-        raise HTTPException(status_code=400, detail="非法的样例编号。")
-    target = DEMOS_DIR / sample
-    if not target.is_dir() or not (target / "meta.json").is_file():
-        raise HTTPException(status_code=404, detail=f"找不到样例：{sample}")
-    return target
+        raise HTTPException(status_code=400, detail="非法的项目编号。")
+
+
+def _resolve_sample(sample: str) -> tuple[Path, str]:
+    """解析样例或用户导入项目目录，返回 (目录路径, 'demo' | 'project')。"""
+    _validate_sample_id(sample)
+    demo_dir = DEMOS_DIR / sample
+    if demo_dir.is_dir() and (demo_dir / "meta.json").is_file():
+        return demo_dir, "demo"
+    proj_dir = PROJECTS_DIR / sample
+    if proj_dir.is_dir() and (proj_dir / "meta.json").is_file():
+        return proj_dir, "project"
+    raise HTTPException(status_code=404, detail=f"找不到项目：{sample}")
 
 
 def _load_meta(sample_dir: Path) -> dict[str, Any]:
     return json.loads((sample_dir / "meta.json").read_text(encoding="utf-8"))
+
+
+def _has_presets(sample_dir: Path) -> bool:
+    return (sample_dir / "presets" / "presets.json").is_file()
 
 
 def _run_dir(sample: str) -> Path:
@@ -89,8 +134,13 @@ def _load_state(sample: str) -> dict[str, Any] | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _copy_round_pages(sample: str, round_no: int, src_pages: list[str]) -> list[str]:
-    """将渲染出的 PNG 归档到 runs/<sample>/rounds/r<N>/ 并返回静态访问 URL。"""
+def _archive_round_artifacts(
+    sample: str,
+    round_no: int,
+    src_pages: list[str],
+    src_pdf: str | None = None,
+) -> tuple[list[str], str | None]:
+    """将渲染页图与编译出的真 PDF 归档到 runs/<sample>/rounds/r<N>/。"""
     dest_dir = _run_dir(sample) / "rounds" / f"r{round_no}"
     if dest_dir.exists():
         shutil.rmtree(dest_dir)
@@ -103,18 +153,36 @@ def _copy_round_pages(sample: str, round_no: int, src_pages: list[str]) -> list[
         dst_name = f"page-{idx:03d}.png"
         shutil.copy2(src_path, dest_dir / dst_name)
         urls.append(f"/files/{sample}/rounds/r{round_no}/{dst_name}")
-    return urls
+
+    pdf_url: str | None = None
+    if src_pdf:
+        pdf_src = Path(src_pdf)
+        if pdf_src.is_file():
+            shutil.copy2(pdf_src, dest_dir / "paper.pdf")
+            pdf_url = f"/files/{sample}/rounds/r{round_no}/paper.pdf"
+    return urls, pdf_url
 
 
-def _empty_state(sample: str, sample_dir: Path) -> dict[str, Any]:
+def _safe_audit(work_dir: Path, entry: str) -> dict[str, Any] | None:
+    """运行模板规范、静态 Lint 与 BibTeX 对账；失败时温和降级为 None。"""
+    try:
+        res = bridge_client.audit_project(work_dir, entry=entry)
+        return res if res.get("ok") else None
+    except Exception:
+        return None
+
+
+def _empty_state(sample: str, sample_dir: Path, source: str) -> dict[str, Any]:
     meta = _load_meta(sample_dir)
     entry = meta.get("entry", "main.tex")
     entry_path = sample_dir / entry
-    source_tex = entry_path.read_text(encoding="utf-8") if entry_path.is_file() else ""
+    source_tex = entry_path.read_text(encoding="utf-8", errors="replace") if entry_path.is_file() else ""
     return {
         "sample": sample,
         "name": meta.get("name", sample),
         "description": meta.get("description", ""),
+        "source": source,
+        "hasPresets": _has_presets(sample_dir),
         "entry": entry,
         "pageBudget": meta.get("pageBudget"),
         "sourceTex": source_tex,
@@ -123,63 +191,23 @@ def _empty_state(sample: str, sample_dir: Path) -> dict[str, Any]:
     }
 
 
-@app.exception_handler(HTTPException)
-async def http_exception_handler(_request, exc: HTTPException) -> JSONResponse:
-    return JSONResponse(status_code=exc.status_code, content={"error": str(exc.detail)})
-
-
-@app.get("/api/samples")
-def api_samples() -> list[dict[str, Any]]:
-    samples: list[dict[str, Any]] = []
-    if not DEMOS_DIR.is_dir():
-        return samples
-    for child in sorted(DEMOS_DIR.iterdir(), key=lambda p: p.name):
-        meta_path = child / "meta.json"
-        if child.is_dir() and meta_path.is_file():
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            samples.append(
-                {
-                    "id": meta.get("id", child.name),
-                    "name": meta.get("name", child.name),
-                    "description": meta.get("description", ""),
-                    "pageBudget": meta.get("pageBudget"),
-                }
-            )
-    return samples
-
-
-@app.get("/api/doctor")
-def api_doctor() -> dict[str, Any]:
-    try:
-        return bridge_client.probe_doctor()
-    except bridge_client.BridgeError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-
-@app.get("/api/state")
-def api_state(sample: str = Query(default="wide_table")) -> dict[str, Any]:
-    sample_dir = _safe_sample_dir(sample)
-    saved = _load_state(sample)
-    if saved is not None:
-        return saved
-    return _empty_state(sample, sample_dir)
-
-
-@app.post("/api/compile")
-def api_compile(req: SampleRequest) -> dict[str, Any]:
-    sample_dir = _safe_sample_dir(req.sample)
+def _compile_baseline(sample: str) -> dict[str, Any]:
+    """从项目源文件重建工作副本并执行 R0 基线编译、门禁快照与工程审计。"""
+    sample_dir, source = _resolve_sample(sample)
     meta = _load_meta(sample_dir)
     entry = meta.get("entry", "main.tex")
     page_budget = meta.get("pageBudget")
 
-    run_root = _run_dir(req.sample)
+    run_root = _run_dir(sample)
     if run_root.exists():
         shutil.rmtree(run_root)
     work_dir = run_root / "work"
     shutil.copytree(sample_dir, work_dir, ignore=shutil.ignore_patterns("presets", ".latex-studio"))
 
     entry_path = work_dir / entry
-    r0_tex = entry_path.read_text(encoding="utf-8")
+    if not entry_path.is_file():
+        raise HTTPException(status_code=400, detail=f"找不到入口文件：{entry}")
+    r0_tex = entry_path.read_text(encoding="utf-8", errors="replace")
 
     try:
         compile_res = bridge_client.compile_project(work_dir, entry=entry, clean=True)
@@ -187,11 +215,22 @@ def api_compile(req: SampleRequest) -> dict[str, Any]:
     except bridge_client.BridgeError as exc:
         raise HTTPException(status_code=500, detail=f"编译调用失败：{exc}") from exc
 
+    audit_res = _safe_audit(work_dir, entry)
+    if page_budget is None and audit_res:
+        tpl_pages = (audit_res.get("template") or {}).get("expectedPages")
+        if isinstance(tpl_pages, int) and tpl_pages > 0:
+            page_budget = tpl_pages
+
     guard = check_res.get("guard", {"ok": True, "lost": []})
     policy = check_res.get("policy", {"ok": True, "violations": []})
     score = scoring.compute_score(compile_res, guard, policy, page_budget)
     defects = scoring.extract_defects(compile_res)
-    page_urls = _copy_round_pages(req.sample, 0, compile_res.get("pages", []))
+    page_urls, pdf_url = _archive_round_artifacts(
+        sample,
+        0,
+        compile_res.get("pages", []),
+        compile_res.get("pdfPath"),
+    )
 
     r0 = {
         "round": 0,
@@ -211,31 +250,244 @@ def api_compile(req: SampleRequest) -> dict[str, Any]:
         },
         "defects": defects,
         "pages": page_urls,
+        "pdfUrl": pdf_url,
         "score": score,
         "guard": guard,
         "policy": policy,
+        "audit": audit_res,
         "events": [],
     }
     state = {
-        "sample": req.sample,
-        "name": meta.get("name", req.sample),
+        "sample": sample,
+        "name": meta.get("name", sample),
         "description": meta.get("description", ""),
+        "source": source,
+        "hasPresets": _has_presets(sample_dir),
         "entry": entry,
         "pageBudget": page_budget,
         "sourceTex": r0_tex,
         "currentRound": 0,
         "rounds": [r0],
     }
-    _save_state(req.sample, state)
+    _save_state(sample, state)
     return state
+
+
+def _build_gate_reasons(guard: dict[str, Any], policy: dict[str, Any]) -> list[dict[str, Any]]:
+    reasons: list[dict[str, Any]] = []
+    for lost_key in guard.get("lost", []):
+        reasons.append(
+            {
+                "kind": "guard",
+                "id": "content-loss",
+                "line": None,
+                "message": f"丢失受保护内容键：{lost_key}",
+            }
+        )
+    for v in policy.get("violations", []):
+        reasons.append(
+            {
+                "kind": "policy",
+                "id": v.get("id", "policy"),
+                "line": v.get("line"),
+                "message": v.get("message", "违反排版策略"),
+                "hint": v.get("hint", ""),
+            }
+        )
+    return reasons
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(_request, exc: HTTPException) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content={"error": str(exc.detail)})
+
+
+@app.get("/api/samples")
+def api_samples() -> list[dict[str, Any]]:
+    demos: list[dict[str, Any]] = []
+    if DEMOS_DIR.is_dir():
+        for child in DEMOS_DIR.iterdir():
+            meta_path = child / "meta.json"
+            if child.is_dir() and meta_path.is_file():
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                sid = meta.get("id", child.name)
+                demos.append(
+                    {
+                        "id": sid,
+                        "name": meta.get("name", sid),
+                        "description": meta.get("description", ""),
+                        "pageBudget": meta.get("pageBudget"),
+                        "entry": meta.get("entry", "main.tex"),
+                        "source": "demo",
+                        "hasPresets": _has_presets(child),
+                        "templateHint": meta.get("templateHint", ""),
+                    }
+                )
+    demos.sort(
+        key=lambda item: (
+            _DEMO_ORDER.index(item["id"]) if item["id"] in _DEMO_ORDER else 99,
+            item["id"],
+        )
+    )
+
+    projects: list[dict[str, Any]] = []
+    if PROJECTS_DIR.is_dir():
+        for child in PROJECTS_DIR.iterdir():
+            meta_path = child / "meta.json"
+            if child.is_dir() and meta_path.is_file():
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                sid = meta.get("id", child.name)
+                projects.append(
+                    {
+                        "id": sid,
+                        "name": meta.get("name", sid),
+                        "description": meta.get("description", ""),
+                        "pageBudget": meta.get("pageBudget"),
+                        "entry": meta.get("entry", "main.tex"),
+                        "source": "project",
+                        "hasPresets": _has_presets(child),
+                        "templateHint": meta.get("templateHint", ""),
+                        "createdAt": meta.get("createdAt", 0),
+                    }
+                )
+    projects.sort(key=lambda item: float(item.get("createdAt") or 0), reverse=True)
+    return [*demos, *projects]
+
+
+@app.get("/api/templates")
+def api_templates() -> dict[str, Any]:
+    kernel_templates: list[dict[str, Any]] = []
+    if TEMPLATES_JSON.is_file():
+        raw = json.loads(TEMPLATES_JSON.read_text(encoding="utf-8"))
+        for tid, spec in (raw.get("templates") or {}).items():
+            kernel_templates.append(
+                {
+                    "id": tid,
+                    "name": spec.get("name", tid),
+                    "columnType": spec.get("column_type", "single"),
+                    "expectedPages": spec.get("expected_pages"),
+                    "forbiddenPackages": spec.get("forbidden_packages", []),
+                    "defaultTableWidth": spec.get("default_table_width", "\\linewidth"),
+                    "notes": spec.get("notes", ""),
+                }
+            )
+    return {
+        "starters": templates_catalog.list_starter_templates(),
+        "kernelTemplates": kernel_templates,
+    }
+
+
+@app.post("/api/projects/from-template")
+def api_create_from_template(req: TemplateCreateRequest) -> dict[str, Any]:
+    try:
+        spec, files = templates_catalog.build_template_files(
+            req.templateId,
+            title=req.title,
+            author=req.author,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    project_id = project_io.slugify_project_id(spec["kernelId"], prefix="tpl")
+    proj_dir = PROJECTS_DIR / project_id
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    for rel_path, content in files.items():
+        dst = proj_dir / rel_path
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(content, encoding="utf-8")
+
+    display_title = (req.title or "").strip()
+    proj_name = f"{spec['shortName']} · {display_title[:16]}" if display_title else f"模板 · {spec['shortName']}"
+    meta = {
+        "id": project_id,
+        "name": proj_name,
+        "description": spec["summary"],
+        "entry": "main.tex",
+        "pageBudget": spec.get("pageBudget"),
+        "templateHint": spec["kernelId"],
+        "createdAt": time.time(),
+    }
+    (proj_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if req.autoCompile:
+        return _compile_baseline(project_id)
+    return _empty_state(project_id, proj_dir, "project")
+
+
+@app.post("/api/projects/import")
+def api_import_project(req: ImportProjectRequest) -> dict[str, Any]:
+    try:
+        payload = project_io.decode_base64_payload(req.contentBase64)
+    except project_io.ImportProjectError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    stem_name = (req.name or "").strip() or Path(req.filename or "imported").stem
+    project_id = project_io.slugify_project_id(stem_name, prefix="import")
+    proj_dir = PROJECTS_DIR / project_id
+    try:
+        info = project_io.write_imported_project(proj_dir, req.filename, payload)
+    except project_io.ImportProjectError as exc:
+        shutil.rmtree(proj_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    display_name = (req.name or "").strip() or Path(req.filename).stem
+    meta = {
+        "id": project_id,
+        "name": f"导入 · {display_name[:20]}",
+        "description": f"从 {Path(req.filename).name} 导入（{info['fileCount']} 个文件，入口 {info['entry']}）",
+        "entry": info["entry"],
+        "pageBudget": None,
+        "templateHint": info["kind"],
+        "createdAt": time.time(),
+    }
+    (proj_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if req.autoCompile:
+        return _compile_baseline(project_id)
+    return _empty_state(project_id, proj_dir, "project")
+
+
+@app.delete("/api/projects/{project_id}")
+def api_delete_project(project_id: str) -> dict[str, Any]:
+    _validate_sample_id(project_id)
+    proj_dir = PROJECTS_DIR / project_id
+    if not proj_dir.is_dir():
+        raise HTTPException(status_code=404, detail="仅支持删除用户新建或导入的项目。")
+    shutil.rmtree(proj_dir, ignore_errors=True)
+    shutil.rmtree(_run_dir(project_id), ignore_errors=True)
+    return {"ok": True, "deleted": project_id}
+
+
+@app.get("/api/doctor")
+def api_doctor() -> dict[str, Any]:
+    try:
+        return bridge_client.probe_doctor()
+    except bridge_client.BridgeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/state")
+def api_state(sample: str = Query(default="wide_table")) -> dict[str, Any]:
+    sample_dir, source = _resolve_sample(sample)
+    saved = _load_state(sample)
+    if saved is not None:
+        saved.setdefault("source", source)
+        saved.setdefault("hasPresets", _has_presets(sample_dir))
+        return saved
+    return _empty_state(sample, sample_dir, source)
+
+
+@app.post("/api/compile")
+def api_compile(req: SampleRequest) -> dict[str, Any]:
+    return _compile_baseline(req.sample)
 
 
 @app.post("/api/fix")
 def api_fix(req: FixRequest) -> dict[str, Any]:
-    sample_dir = _safe_sample_dir(req.sample)
+    sample_dir, _source = _resolve_sample(req.sample)
     state = _load_state(req.sample)
     if state is None or not state.get("rounds"):
-        raise HTTPException(status_code=400, detail="请先点击「编译」建立 R0 基线，再执行修复。")
+        raise HTTPException(status_code=400, detail="请先点击「编译原稿」建立 R0 基线，再执行修复。")
 
     rounds: list[dict[str, Any]] = state["rounds"]
     r0_tex: str = rounds[0]["tex"]
@@ -281,7 +533,6 @@ def api_fix(req: FixRequest) -> dict[str, Any]:
         policy = check_res.get("policy", {"ok": True, "violations": []})
 
         if guard.get("ok") and policy.get("ok"):
-            # 安全检查通过：写盘、编译、渲染、打分
             entry_path.write_text(cand_tex, encoding="utf-8")
             try:
                 compile_res = bridge_client.compile_project(work_dir, entry=entry, clean=False)
@@ -290,7 +541,6 @@ def api_fix(req: FixRequest) -> dict[str, Any]:
                 raise HTTPException(status_code=500, detail=f"重编译失败：{exc}") from exc
 
             if not compile_res.get("ok"):
-                # 候选编译失败：恢复上一轮源码并视为本次尝试拦截，继续下一次尝试
                 entry_path.write_text(prev_tex, encoding="utf-8")
                 reasons = [
                     {"kind": "compile", "id": "compile-error", "line": e.get("line"), "message": e.get("message", "编译失败")}
@@ -309,9 +559,15 @@ def api_fix(req: FixRequest) -> dict[str, Any]:
                 last_feedback = "; ".join(r["message"] for r in reasons)
                 continue
 
+            audit_res = _safe_audit(work_dir, entry)
             score = scoring.compute_score(compile_res, guard, policy, page_budget)
             defects = scoring.extract_defects(compile_res)
-            page_urls = _copy_round_pages(req.sample, next_round_no, compile_res.get("pages", []))
+            page_urls, pdf_url = _archive_round_artifacts(
+                req.sample,
+                next_round_no,
+                compile_res.get("pages", []),
+                compile_res.get("pdfPath"),
+            )
             final_diff = scoring.make_unified_diff(prev_tex, cand_tex, fromfile=f"R{next_round_no - 1}", tofile=f"R{next_round_no}")
 
             events.append(
@@ -341,9 +597,11 @@ def api_fix(req: FixRequest) -> dict[str, Any]:
                 },
                 "defects": defects,
                 "pages": page_urls,
+                "pdfUrl": pdf_url,
                 "score": score,
                 "guard": guard,
                 "policy": policy,
+                "audit": audit_res,
                 "events": events,
             }
             rounds.append(new_round)
@@ -351,27 +609,7 @@ def api_fix(req: FixRequest) -> dict[str, Any]:
             _save_state(req.sample, state)
             return state
 
-        # Guard 或 Policy 拦截
-        reasons: list[dict[str, Any]] = []
-        for lost_key in guard.get("lost", []):
-            reasons.append(
-                {
-                    "kind": "guard",
-                    "id": "content-loss",
-                    "line": None,
-                    "message": f"丢失受保护内容键：{lost_key}",
-                }
-            )
-        for v in policy.get("violations", []):
-            reasons.append(
-                {
-                    "kind": "policy",
-                    "id": v.get("id", "policy"),
-                    "line": v.get("line"),
-                    "message": v.get("message", "违反排版策略"),
-                    "hint": v.get("hint", ""),
-                }
-            )
+        reasons = _build_gate_reasons(guard, policy)
         events.append(
             {
                 "type": "blocked",
@@ -384,7 +622,6 @@ def api_fix(req: FixRequest) -> dict[str, Any]:
         )
         last_feedback = "; ".join(f"[{r['id']}] {r['message']}" for r in reasons)
 
-    # 没有任何候选通过：保留在当前轮次，并追加事件
     prev_events = prev_round.setdefault("events", [])
     prev_events.extend(events)
     prev_events.append(
@@ -397,9 +634,152 @@ def api_fix(req: FixRequest) -> dict[str, Any]:
     return state
 
 
+@app.post("/api/edit")
+def api_edit(req: EditRequest) -> dict[str, Any]:
+    """在线编辑源码并强制过 Guard / Policy 门禁后重编译，推进新轮次或记录红牌拦截。"""
+    sample_dir, source = _resolve_sample(req.sample)
+    state = _load_state(req.sample)
+    new_tex = req.tex.replace("\r\n", "\n")
+
+    if state is None or not state.get("rounds"):
+        if source == "project":
+            meta = _load_meta(sample_dir)
+            entry = meta.get("entry", "main.tex")
+            (sample_dir / entry).write_text(new_tex, encoding="utf-8")
+            compiled = _compile_baseline(req.sample)
+            compiled["editOutcome"] = {"accepted": True, "blocked": False, "message": "已保存源码并完成 R0 基线编译。"}
+            return compiled
+        raise HTTPException(status_code=400, detail="请先点击「编译原稿」建立 R0 基线，再在线编辑源码。")
+
+    rounds: list[dict[str, Any]] = state["rounds"]
+    r0_tex: str = rounds[0]["tex"]
+    prev_round = rounds[-1]
+    prev_tex: str = prev_round["tex"]
+    if new_tex == prev_tex:
+        state["editOutcome"] = {"accepted": True, "blocked": False, "unchanged": True, "message": "源码未发生修改。"}
+        return state
+
+    next_round_no = len(rounds)
+    entry = state.get("entry", "main.tex")
+    page_budget = state.get("pageBudget")
+    work_dir = _run_dir(req.sample) / "work"
+    entry_path = work_dir / entry
+    edit_label = (req.label or "手动修订").strip()[:24] or "手动修订"
+    cand_diff = scoring.make_unified_diff(prev_tex, new_tex, fromfile=f"R{next_round_no - 1}", tofile=f"R{next_round_no}")
+
+    try:
+        check_res = bridge_client.check_candidate(r0_tex, prev_tex, new_tex)
+    except bridge_client.BridgeError as exc:
+        raise HTTPException(status_code=500, detail=f"门禁检查失败：{exc}") from exc
+
+    guard = check_res.get("guard", {"ok": True, "lost": []})
+    policy = check_res.get("policy", {"ok": True, "violations": []})
+
+    if not guard.get("ok") or not policy.get("ok"):
+        reasons = _build_gate_reasons(guard, policy)
+        prev_round.setdefault("events", []).append(
+            {
+                "type": "blocked",
+                "attempt": len(prev_round.get("events") or []) + 1,
+                "name": f"编辑校验：{edit_label}",
+                "source": "manual",
+                "reasons": reasons,
+                "diff": cand_diff,
+            }
+        )
+        _save_state(req.sample, state)
+        state["editOutcome"] = {
+            "accepted": False,
+            "blocked": True,
+            "reasons": reasons,
+            "message": f"安全门禁已拦截本次修改（触发 {len(reasons)} 条红线）。",
+        }
+        return state
+
+    entry_path.write_text(new_tex, encoding="utf-8")
+    try:
+        compile_res = bridge_client.compile_project(work_dir, entry=entry, clean=False)
+    except bridge_client.BridgeError as exc:
+        entry_path.write_text(prev_tex, encoding="utf-8")
+        raise HTTPException(status_code=500, detail=f"重编译失败：{exc}") from exc
+
+    if not compile_res.get("ok"):
+        entry_path.write_text(prev_tex, encoding="utf-8")
+        reasons = [
+            {"kind": "compile", "id": "compile-error", "line": e.get("line"), "message": e.get("message", "编译失败")}
+            for e in (compile_res.get("errors") or [{"line": None, "message": "LaTeX 编译未通过"}])
+        ]
+        prev_round.setdefault("events", []).append(
+            {
+                "type": "blocked",
+                "attempt": len(prev_round.get("events") or []) + 1,
+                "name": f"编辑编译：{edit_label}",
+                "source": "manual",
+                "reasons": reasons,
+                "diff": cand_diff,
+            }
+        )
+        _save_state(req.sample, state)
+        state["editOutcome"] = {
+            "accepted": False,
+            "blocked": True,
+            "reasons": reasons,
+            "message": "源码编译未通过，已自动回退到上一合法版本。",
+        }
+        return state
+
+    audit_res = _safe_audit(work_dir, entry)
+    score = scoring.compute_score(compile_res, guard, policy, page_budget)
+    defects = scoring.extract_defects(compile_res)
+    page_urls, pdf_url = _archive_round_artifacts(
+        req.sample,
+        next_round_no,
+        compile_res.get("pages", []),
+        compile_res.get("pdfPath"),
+    )
+
+    new_round = {
+        "round": next_round_no,
+        "label": f"R{next_round_no} {edit_label}",
+        "tex": new_tex,
+        "diff": cand_diff,
+        "compile": {
+            "ok": compile_res.get("ok", False),
+            "engine": compile_res.get("engine"),
+            "via": compile_res.get("via"),
+            "durationMs": compile_res.get("durationMs"),
+            "renderBackend": compile_res.get("renderBackend"),
+            "pageCount": compile_res.get("pageCount", 0),
+            "errors": compile_res.get("errors", []),
+            "overfull": compile_res.get("overfull", []),
+            "missingCitations": compile_res.get("missingCitations", []),
+        },
+        "defects": defects,
+        "pages": page_urls,
+        "pdfUrl": pdf_url,
+        "score": score,
+        "guard": guard,
+        "policy": policy,
+        "audit": audit_res,
+        "events": [
+            {
+                "type": "accepted",
+                "attempt": 1,
+                "name": f"在线修订：{edit_label}",
+                "source": "manual",
+            }
+        ],
+    }
+    rounds.append(new_round)
+    state["currentRound"] = next_round_no
+    _save_state(req.sample, state)
+    state["editOutcome"] = {"accepted": True, "blocked": False, "message": f"已通过门禁并生成 R{next_round_no}。"}
+    return state
+
+
 @app.post("/api/rollback")
 def api_rollback(req: RollbackRequest) -> dict[str, Any]:
-    _safe_sample_dir(req.sample)
+    _resolve_sample(req.sample)
     state = _load_state(req.sample)
     if state is None or not state.get("rounds"):
         raise HTTPException(status_code=400, detail="当前没有可回滚的编译记录。")
@@ -413,7 +793,6 @@ def api_rollback(req: RollbackRequest) -> dict[str, Any]:
     entry_path = work_dir / state.get("entry", "main.tex")
     entry_path.write_text(target_round["tex"], encoding="utf-8")
 
-    # 清理被裁掉轮次的页图目录
     for dropped in range(req.round + 1, len(rounds)):
         dropped_dir = _run_dir(req.sample) / "rounds" / f"r{dropped}"
         if dropped_dir.exists():
@@ -423,6 +802,47 @@ def api_rollback(req: RollbackRequest) -> dict[str, Any]:
     state["currentRound"] = req.round
     _save_state(req.sample, state)
     return state
+
+
+@app.get("/api/export/{sample}/pdf")
+def api_export_pdf(sample: str, round: int | None = Query(default=None)) -> FileResponse:
+    _resolve_sample(sample)
+    state = _load_state(sample)
+    if state is None or not state.get("rounds"):
+        raise HTTPException(status_code=404, detail="当前项目尚未编译出 PDF。")
+    rounds = state["rounds"]
+    idx = len(rounds) - 1 if round is None else round
+    if idx < 0 or idx >= len(rounds):
+        raise HTTPException(status_code=400, detail=f"无效的轮次编号：R{idx}")
+    pdf_path = _run_dir(sample) / "rounds" / f"r{idx}" / "paper.pdf"
+    if not pdf_path.is_file():
+        raise HTTPException(status_code=404, detail=f"R{idx} 未归档可用 PDF 文件，请重新编译。")
+    return FileResponse(
+        path=str(pdf_path),
+        media_type="application/pdf",
+        filename=f"{sample}-R{idx}.pdf",
+    )
+
+
+@app.get("/api/export/{sample}/tex")
+def api_export_tex(sample: str, round: int | None = Query(default=None)) -> Response:
+    sample_dir, source = _resolve_sample(sample)
+    state = _load_state(sample) or _empty_state(sample, sample_dir, source)
+    rounds = state.get("rounds") or []
+    if rounds:
+        idx = len(rounds) - 1 if round is None else round
+        if idx < 0 or idx >= len(rounds):
+            raise HTTPException(status_code=400, detail=f"无效的轮次编号：R{idx}")
+        tex_content = rounds[idx]["tex"]
+        download_name = f"{sample}-R{idx}.tex"
+    else:
+        tex_content = state.get("sourceTex", "")
+        download_name = f"{sample}-source.tex"
+    return Response(
+        content=tex_content.encode("utf-8"),
+        media_type="application/x-tex; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{download_name}"'},
+    )
 
 
 # 静态资源挂载（置于 API 路由之后）

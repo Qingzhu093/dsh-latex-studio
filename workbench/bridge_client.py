@@ -81,3 +81,11 @@ def check_candidate(base_tex: str, before_tex: str, after_tex: str) -> dict[str,
 def probe_doctor() -> dict[str, Any]:
     """探测本机 MiKTeX、latexmk、Poppler 与内置模板状态。"""
     return _run_bridge(["doctor"], timeout=30)
+
+
+def audit_project(project_dir: Path, entry: str = "main.tex") -> dict[str, Any]:
+    """识别文档模板规范、执行静态 Lint 与 BibTeX 参考文献对账。"""
+    return _run_bridge(
+        ["audit", "--dir", str(project_dir.resolve()), "--entry", entry],
+        timeout=60,
+    )

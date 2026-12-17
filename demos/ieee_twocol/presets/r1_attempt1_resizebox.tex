@@ -1,0 +1,54 @@
+\documentclass[10pt,twocolumn,twoside]{IEEEtran}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{cite}
+
+\title{Gated Visual Layout Repair for Two-Column Academic Manuscripts}
+\author{dsh-latex-studio Demonstration Suite}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Two-column engineering journals impose tight 3.3-inch column widths where multi-column benchmark tables frequently overflow across the central gutter. This manuscript demonstrates deterministic detection of column overflow and policy-compliant promotion to a full-width top float \cite{paperfit2026,lamport1994}.
+\end{abstract}
+
+\begin{IEEEkeywords}
+IEEEtran, two-column layout, visual verification, LaTeX typesetting.
+\end{IEEEkeywords}
+
+\section{Problem Context}
+When authors migrate single-column drafts into the \texttt{IEEEtran} class, dense comparison tables often collide with adjacent column text. Naive scaling commands shrink typography below readable limits and are rejected by our policy gate \cite{paperfit2026}.
+
+\section{Experimental Benchmark}
+Table~\ref{tab:ieee_bench} compares single-turn visual editing, naive multi-round prompting, and gated closed-loop optimization across compilation rate, page-budget adherence, and visual win rate.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Cross-Template Layout Convergence Benchmark Across Four Evaluation Dimensions}
+  \label{tab:ieee_bench}
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{lcccc}
+    \toprule
+    Optimization Strategy & Compile Rate (\%) & Render Rate (\%) & Page Budget Hit (\%) & Visual Win Rate (\%) \\
+    \midrule
+    Single-Turn VisualST & 94.0 & 92.5 & 41.2 & 29.5 \\
+    Naive Multi-Round VisualMR & 97.5 & 96.0 & 54.9 & 65.0 \\
+    Gated Closed-Loop (Ours) & 100.0 & 100.0 & 80.5 & 89.5 \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\section{Verification Objective}
+To preserve scholarly semantics while eliminating horizontal overflow, every revision must preserve every protected citation and label key from the baseline manuscript \cite{lamport1994}.
+
+\section{Discussion}
+Promoting wide tables to \texttt{table*} at the top of the page follows official IEEE editorial conventions without distorting table font sizes or compromising readability. Additional narrative paragraphs fill the second column to highlight how single-column overflow visually collides with neighboring text in two-column layouts.
+
+Under deterministic logging, MiKTeX reports exact overflow amounts in TeX points and pinpoints the offending source line. The accompanying visual workbench renders local PNG proofs via Poppler so reviewers can inspect before-and-after column alignment with a curtain slider before exporting the final PDF.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+\end{document}

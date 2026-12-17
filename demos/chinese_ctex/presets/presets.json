@@ -1,0 +1,21 @@
+{
+  "description": "中文 ctexart 样例离线预设闭环：R1 先尝试 \\tiny 触发 Policy 拦截再改 tabularx，R2 用 multline 拆长公式收敛。",
+  "rounds": {
+    "1": [
+      {
+        "name": "尝试 1：用 \\tiny 硬压中文表格字号（违规伪修复）",
+        "file": "r1_attempt1_tiny.tex"
+      },
+      {
+        "name": "尝试 2：改用 tabularx 弹性换行重排宽表",
+        "file": "r1_attempt2_tabularx.tex"
+      }
+    ],
+    "2": [
+      {
+        "name": "尝试 1：用 multline 拆分超长回归公式",
+        "file": "r2_attempt1_multline.tex"
+      }
+    ]
+  }
+}

@@ -1,8 +1,17 @@
 /**
- * 源码与 Diff 面板：支持在超宽屏左列或常规屏右侧标签页渲染，并响应诊断行点击跳转。
+ * 源码、Diff 与在线编辑面板：
+ * - 支持在超宽屏左列或常规屏右侧标签页渲染，响应诊断行点击跳转；
+ * - 支持轻量切换「编辑」态，现场修改 LaTeX 源码并触发 Guard/Policy 硬门禁校验与重编译。
  */
 
-let subTab = 'source' // 'source' | 'diff'
+import { icons } from './icons.js'
+import { exportTexUrl } from './api.js'
+
+let subTab = 'source' // 'source' | 'diff' | 'edit'
+let draftKey = ''
+let draftTex = ''
+let draftLabel = '手动修订'
+let lastEditNotice = null // { type: 'blocked' | 'ok', text: string } | null
 
 function esc(str) {
   return String(str ?? '')
@@ -14,7 +23,7 @@ function esc(str) {
 
 export function renderPlainDiff(diffText) {
   if (!diffText || !diffText.trim()) {
-    return '<div class="quiet-empty"><h3>原稿基线</h3>当前轮次无源码变更；执行「修一轮」或在顶栏切换至 R1 / R2 查看精准修改行。</div>'
+    return '<div class="quiet-empty"><h3>原稿基线</h3>当前轮次无源码变更；执行「修一轮」或在线修订后，即可在此对比精确改动行。</div>'
   }
   const rows = diffText.split(/\r?\n/).map((line) => {
     let cls = ''
@@ -77,7 +86,20 @@ function renderSourceLines(tex, notes) {
 }
 
 export function setSubTab(tab) {
-  subTab = tab === 'diff' ? 'diff' : 'source'
+  if (tab === 'diff' || tab === 'edit') subTab = tab
+  else subTab = 'source'
+}
+
+export function setEditNotice(notice) {
+  lastEditNotice = notice
+}
+
+export function resetDraft() {
+  draftKey = ''
+  draftTex = ''
+  draftLabel = '手动修订'
+  lastEditNotice = null
+  if (subTab === 'edit') subTab = 'source'
 }
 
 export function highlightLine(container, lineNo) {
@@ -90,38 +112,118 @@ export function highlightLine(container, lineNo) {
   row.classList.add('flash')
 }
 
-export function render(container, state, roundIndex) {
+export function render(container, state, roundIndex, { busy = false, onSubmitEdit, onSyncSwitch } = {}) {
   if (!container) return
-  const round = state?.rounds?.[roundIndex] || null
+  const rounds = state?.rounds || []
+  const round = rounds[roundIndex] || null
+  const latestRound = rounds.length > 0 ? rounds[rounds.length - 1] : null
   const tex = round ? round.tex : (state?.sourceTex || '')
+  const latestTex = latestRound ? latestRound.tex : (state?.sourceTex || '')
   const hasDiff = Boolean(round?.diff && round.diff.trim())
   const notes = lineAnnotations(round)
 
+  const curKey = `${state?.sample || ''}:${rounds.length}`
+  if (draftKey !== curKey) {
+    draftKey = curKey
+    draftTex = latestTex
+    lastEditNotice = null
+  }
+
   if (!round && subTab === 'diff') subTab = 'source'
+  const canEdit = Boolean(state?.sample && (rounds.length > 0 || state?.source === 'project'))
+  if (!canEdit && subTab === 'edit') subTab = 'source'
+
+  const texHref = state?.sample
+    ? exportTexUrl(state.sample, round ? round.round : null)
+    : '#'
+
+  let bodyHtml = ''
+  if (subTab === 'edit') {
+    const noticeHtml = lastEditNotice
+      ? `<div class="edit-notice ${lastEditNotice.type === 'blocked' ? 'blocked' : 'ok'}">${esc(lastEditNotice.text)}</div>`
+      : ''
+    const baseHint = latestRound
+      ? `基于最新轮次 R${latestRound.round} 编辑 · 可删 \\cite 或加 \\tiny / \\resizebox 现场检验门禁`
+      : '编辑源码后将直接保存并建立 R0 基线编译'
+    bodyHtml = `
+      <div class="edit-shell">
+        ${noticeHtml}
+        <textarea class="source-editor" spellcheck="false" aria-label="编辑 LaTeX 源码" ${busy ? 'disabled' : ''}>${esc(draftTex)}</textarea>
+        <div class="edit-foot">
+          <div class="edit-hint">${esc(baseHint)}</div>
+          <div class="edit-actions">
+            <input class="edit-label-input" type="text" maxlength="24" value="${esc(draftLabel)}" placeholder="修订说明" aria-label="修订说明" ${busy ? 'disabled' : ''} />
+            <button class="quiet-btn" data-edit-cancel type="button" ${busy ? 'disabled' : ''}>取消</button>
+            <button class="ink-btn" data-edit-submit type="button" ${busy ? 'disabled' : ''}>${icons.check(12)}<span>校验并重编译</span></button>
+          </div>
+        </div>
+      </div>
+    `
+  } else if (subTab === 'diff') {
+    bodyHtml = `<div class="source-scroll"><div class="diff-wrap">${renderDiffMarkup(round?.diff || '')}</div></div>`
+  } else {
+    bodyHtml = `<div class="source-scroll">${renderSourceLines(tex, notes)}</div>`
+  }
 
   container.innerHTML = `
     <div class="source-shell">
       <div class="source-subbar">
-        <span class="source-filename">${esc(state?.entry || 'main.tex')}${round ? ' · R' + round.round : ''}</span>
+        <span class="source-filename" title="${esc(state?.entry || 'main.tex')}">${esc(state?.entry || 'main.tex')}${round ? ' · R' + round.round : ''}</span>
         <div class="sub-switch" role="tablist">
           <button class="sub-tab ${subTab === 'source' ? 'active' : ''}" data-subtab="source" type="button">源码</button>
-          <button class="sub-tab ${subTab === 'diff' ? 'active' : ''}" data-subtab="diff" type="button">Diff${hasDiff ? ' ·' : ''}</button>
+          <button class="sub-tab ${subTab === 'diff' ? 'active' : ''}" data-subtab="diff" type="button" ${round ? '' : 'disabled'}>Diff${hasDiff ? ' ·' : ''}</button>
+          ${
+            canEdit
+              ? `<button class="sub-tab ${subTab === 'edit' ? 'active' : ''}" data-subtab="edit" type="button">${icons.edit(11)}<span>编辑</span></button>`
+              : ''
+          }
+          <a class="sub-icon-link" href="${esc(texHref)}" download title="下载当前 .tex 源码">${icons.download(12)}</a>
         </div>
       </div>
-      <div class="source-scroll">
-        ${
-          subTab === 'diff'
-            ? `<div class="diff-wrap">${renderDiffMarkup(round?.diff || '')}</div>`
-            : renderSourceLines(tex, notes)
-        }
-      </div>
+      ${bodyHtml}
     </div>
   `
 
   container.querySelectorAll('[data-subtab]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (btn.disabled) return
       subTab = btn.dataset.subtab
-      render(container, state, roundIndex)
+      if (subTab === 'edit' && !draftTex) draftTex = latestTex
+      if (typeof onSyncSwitch === 'function') onSyncSwitch()
+      else render(container, state, roundIndex, { busy, onSubmitEdit, onSyncSwitch })
     })
   })
+
+  if (subTab === 'edit') {
+    const textarea = container.querySelector('.source-editor')
+    const labelInput = container.querySelector('.edit-label-input')
+    if (textarea) {
+      textarea.addEventListener('input', () => {
+        draftTex = textarea.value
+      })
+    }
+    if (labelInput) {
+      labelInput.addEventListener('input', () => {
+        draftLabel = labelInput.value
+      })
+    }
+    const cancelBtn = container.querySelector('[data-edit-cancel]')
+    if (cancelBtn) {
+      cancelBtn.addEventListener('click', () => {
+        draftTex = latestTex
+        lastEditNotice = null
+        subTab = 'source'
+        if (typeof onSyncSwitch === 'function') onSyncSwitch()
+        else render(container, state, roundIndex, { busy, onSubmitEdit, onSyncSwitch })
+      })
+    }
+    const submitBtn = container.querySelector('[data-edit-submit]')
+    if (submitBtn) {
+      submitBtn.addEventListener('click', () => {
+        if (typeof onSubmitEdit === 'function') {
+          onSubmitEdit(draftTex, draftLabel || '手动修订')
+        }
+      })
+    }
+  }
 }

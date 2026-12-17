@@ -1,0 +1,54 @@
+\documentclass[11pt,a4paper]{ctexart}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{tabularx}
+
+\title{基于多源监测的校园建筑能耗基线评估模型}
+\author{课程建模与排版演示样例}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+针对高校校园内多类型公共建筑能耗波动显著、传统静态定额难以精准评估的问题，本文结合建筑热工规范与实测电力负荷数据，建立了归一化能耗评估模型~\cite{gb50189}。同时验证了在中文 \texttt{ctexart} 文档类下，原生 \texttt{XeLaTeX} 编译与受控视觉闭环对宽表与长公式溢出的治理能力~\cite{paperfit2026}。
+\end{abstract}
+
+\section{样本监测数据}
+表~\ref{tab:cn_energy} 汇总了四栋典型校园建筑在基准季度的分项负荷与运行说明。通过改用弹性列宽与自动折行，表格已严丝合缝贴合 A4 版心宽度。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{典型校园建筑季度运行能耗与负荷特征统计表}
+  \label{tab:cn_energy}
+  \begin{tabularx}{\linewidth}{l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X c r r}
+    \toprule
+    建筑名称 & 主体功能分区与特征 & 空调运行策略 & 监测周期 & 基准电耗 & 峰值系数 \\
+    \midrule
+    一号教学楼 & 常规多媒体教室与公共研讨区 & 工作日分时启停与夜间休眠 & 2025春季 & 18420 & 1.34 \\
+    中心图书馆 & 恒温恒湿阅览室与学习空间 & 全天恒温与新风热回收 & 2025春季 & 29150 & 1.21 \\
+    信息实验楼 & 高密度算力机房与精密实验室 & 独立冷冻水连续制冷运行 & 2025春季 & 31680 & 1.48 \\
+    综合体育馆 & 间歇性大空间赛事照明通风 & 赛时峰值与闲时低负荷 & 2025春季 & 15840 & 1.62 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\section{能耗归一化回归方程}
+结合气象度日偏离量、运行人流密度与设备基础负荷，定义建筑季度综合归一化能耗预测式~(\ref{eq:cn_reg})：
+
+\begin{multline}
+  \label{eq:cn_reg}
+  E_{\text{norm},i} = \beta_0 + \beta_1 \cdot \text{Area}_{\text{conditioned},i}
+    + \beta_2 \cdot \text{DegreeDay}_{\text{cooling},i} \\
+    + \beta_3 \cdot \text{OccupancyIndex}_{\text{peak},i}
+    + \beta_4 \cdot \text{BaseLoadRatio}_{\text{night},i}
+    + \beta_5 \cdot \text{EnvelopeFactor}_{i} + \varepsilon_i
+\end{multline}
+
+闭环已在保持全部引用~\cite{gb50189,paperfit2026}、图表标签及数值零丢失的前提下，彻底消除了宽表与长公式溢出。
+
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}

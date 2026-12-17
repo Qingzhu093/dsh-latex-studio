@@ -19,11 +19,13 @@
         <span class="wordmark">dsh-latex-studio</span>
         <span class="hair-sep" aria-hidden="true"></span>
         <div class="quiet-selects">
-          <select id="sampleSelect" class="bare-select" aria-label="选择论文样例"></select>
-          <span class="dot-sep" aria-hidden="true">/</span>
+          <select id="sampleSelect" class="bare-select" aria-label="选择论文样例或导入项目"></select>
+          <button id="btnImport" class="text-action" type="button" title="上传 .tex / .zip 模板或从内置模板新建"></button>
+          <button id="btnDeleteProject" class="icon-btn hidden" type="button" title="删除当前导入的项目" aria-label="删除当前导入的项目"></button>
+          <span id="modeSep" class="dot-sep" aria-hidden="true">/</span>
           <select id="modeSelect" class="bare-select bare-select-muted" aria-label="选择修复模式">
             <option value="preset">预设回放</option>
-            <option value="llm">联网模型</option>
+            <option value="llm">环境变量模型</option>
           </select>
         </div>
       </div>
@@ -56,7 +58,7 @@
     <!-- 主舞台：常规屏为「62% 校样台主角 + 38% 双标签检视栏」，超宽屏展开为三段式无框网格 -->
     <main class="desk-stage" id="deskStage" data-inspector-tab="audit">
       <!-- 超宽屏左侧独立源码列 / 常规屏并入右侧检视栏切换 -->
-      <aside id="sourcePane" class="pane-source" aria-label="LaTeX 源码与 Diff"></aside>
+      <aside id="sourcePane" class="pane-source" aria-label="LaTeX 源码、编辑与 Diff"></aside>
 
       <!-- 绝对视觉主角：学术印刷校样台 -->
       <section id="proofPane" class="pane-proof" aria-label="PDF 视觉校样与前后卷帘对比"></section>
@@ -69,7 +71,7 @@
             <span id="tabAuditCount" class="tab-meta"></span>
           </button>
           <button class="insp-tab" data-insp-tab="source" role="tab" aria-selected="false" type="button">
-            <span>源码与 Diff</span>
+            <span>源码与编辑</span>
             <span id="tabSourceCount" class="tab-meta"></span>
           </button>
         </div>
@@ -89,6 +91,70 @@
       <button id="doctorClose" class="icon-btn" type="button" aria-label="关闭弹窗"></button>
     </div>
     <div id="doctorBody" class="dialog-body">正在探测本机环境…</div>
+  </dialog>
+
+  <!-- 原生 <dialog closedby="any">：导入外部 .tex/.zip 模板或从内置模板新建 -->
+  <dialog id="importDialog" class="proof-dialog" closedby="any" aria-labelledby="importTitle">
+    <div class="dialog-head">
+      <div>
+        <div class="eyebrow">IMPORT &amp; TEMPLATES</div>
+        <h2 id="importTitle" class="dialog-title">导入模板或新建论文工程</h2>
+      </div>
+      <button id="importClose" class="icon-btn" type="button" aria-label="关闭弹窗"></button>
+    </div>
+    <div class="dialog-tabs" role="tablist">
+      <button class="insp-tab active" data-import-tab="upload" role="tab" aria-selected="true" type="button">上传 .tex / .zip 模板</button>
+      <button class="insp-tab" data-import-tab="starter" role="tab" aria-selected="false" type="button">从内置模板新建</button>
+    </div>
+    <div class="dialog-body">
+      <div id="importError" class="dialog-error hidden" role="alert"></div>
+
+      <!-- 标签 1：上传外部 .tex 或 .zip 模板包 -->
+      <form id="uploadForm" class="dialog-panel" data-import-panel="upload">
+        <label class="dropzone" id="uploadDropzone">
+          <input id="uploadFileInput" type="file" accept=".tex,.zip" class="sr-only" />
+          <span id="uploadIcon" class="dropzone-icon"></span>
+          <span id="uploadFileName" class="dropzone-title">拖拽或选择本地 .tex 源码 / .zip 模板压缩包</span>
+          <span class="dropzone-sub">支持含 .cls / .sty / .bib / 图片的完整模板包，自动识别主入口与文档类规范</span>
+        </label>
+
+        <div class="field-row">
+          <label class="field-label" for="uploadProjectName">项目名称（可选）</label>
+          <input id="uploadProjectName" class="swiss-input" type="text" maxlength="32" placeholder="默认沿用上传文件名" />
+        </div>
+
+        <label class="check-row">
+          <input id="uploadAutoCompile" type="checkbox" checked />
+          <span>导入后立即调用本机 MiKTeX 建立 R0 基线并运行模板与文献体检</span>
+        </label>
+
+        <div class="dialog-foot">
+          <button class="quiet-btn" id="uploadCancel" type="button">取消</button>
+          <button class="primary-cta" id="uploadSubmit" type="submit">导入并编译</button>
+        </div>
+      </form>
+
+      <!-- 标签 2：从内置可编译模板新建 -->
+      <form id="starterForm" class="dialog-panel hidden" data-import-panel="starter">
+        <div id="starterList" class="starter-list">正在加载模板列表…</div>
+
+        <div class="field-grid">
+          <div class="field-row">
+            <label class="field-label" for="starterTitle">论文标题（可选）</label>
+            <input id="starterTitle" class="swiss-input" type="text" maxlength="80" placeholder="留空使用模板默认示例标题" />
+          </div>
+          <div class="field-row">
+            <label class="field-label" for="starterAuthor">作者 / 小组署名（可选）</label>
+            <input id="starterAuthor" class="swiss-input" type="text" maxlength="48" placeholder="留空使用默认署名" />
+          </div>
+        </div>
+
+        <div class="dialog-foot">
+          <button class="quiet-btn" id="starterCancel" type="button">取消</button>
+          <button class="primary-cta" id="starterSubmit" type="submit">创建并编译</button>
+        </div>
+      </form>
+    </div>
   </dialog>
 
   <script type="module" src="/js/main.js"></script>

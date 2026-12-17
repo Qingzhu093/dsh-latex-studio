@@ -1,0 +1,8 @@
+{
+  "id": "ieee_twocol",
+  "name": "IEEE 双栏 · 跨栏 table* 修复",
+  "description": "IEEEtran 双栏论文样例：展示单栏宽表冲破双栏中缝、Policy 拦截 \\resizebox 伪修复并规范迁移为跨双栏 table*。",
+  "entry": "main.tex",
+  "pageBudget": 2,
+  "templateHint": "IEEE"
+}

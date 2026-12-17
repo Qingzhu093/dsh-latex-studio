@@ -1,0 +1,15 @@
+{
+  "description": "IEEE 双栏样例离线预设闭环：R1 先尝试 \\resizebox 压缩单栏宽表触发 Policy 拦截，再规范升级为跨双栏 table* + tabularx 收敛满分。",
+  "rounds": {
+    "1": [
+      {
+        "name": "尝试 1：用 \\resizebox 硬压双栏宽表（违规伪修复）",
+        "file": "r1_attempt1_resizebox.tex"
+      },
+      {
+        "name": "尝试 2：规范升级为跨双栏 table* + tabularx",
+        "file": "r1_attempt2_tablestar.tex"
+      }
+    ]
+  }
+}

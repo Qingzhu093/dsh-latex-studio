@@ -73,6 +73,62 @@ export async function rollbackSample(sample, round) {
   })
 }
 
+export async function editSample(sample, tex, label = '手动修订') {
+  if (isMockMode()) {
+    throw new Error('当前处于 ?mock=1 假数据模式，无法提交源码修改。')
+  }
+  return requestJson('/api/edit', {
+    method: 'POST',
+    body: JSON.stringify({ sample, tex, label }),
+  })
+}
+
+export async function getTemplates() {
+  if (isMockMode()) {
+    return { starters: [], kernelTemplates: [] }
+  }
+  return requestJson('/api/templates')
+}
+
+export async function createFromTemplate({ templateId, title = '', author = '', autoCompile = true }) {
+  if (isMockMode()) {
+    throw new Error('当前处于 ?mock=1 假数据模式，无法新建模板项目。')
+  }
+  return requestJson('/api/projects/from-template', {
+    method: 'POST',
+    body: JSON.stringify({ templateId, title, author, autoCompile }),
+  })
+}
+
+export async function importProject({ name = '', filename, contentBase64, autoCompile = true }) {
+  if (isMockMode()) {
+    throw new Error('当前处于 ?mock=1 假数据模式，无法导入本地项目。')
+  }
+  return requestJson('/api/projects/import', {
+    method: 'POST',
+    body: JSON.stringify({ name, filename, contentBase64, autoCompile }),
+  })
+}
+
+export async function deleteProject(projectId) {
+  if (isMockMode()) {
+    throw new Error('当前处于 ?mock=1 假数据模式，无法删除项目。')
+  }
+  return requestJson('/api/projects/' + encodeURIComponent(projectId), {
+    method: 'DELETE',
+  })
+}
+
+export function exportPdfUrl(sample, round) {
+  const q = round != null ? '?round=' + encodeURIComponent(round) : ''
+  return `/api/export/${encodeURIComponent(sample)}/pdf${q}`
+}
+
+export function exportTexUrl(sample, round) {
+  const q = round != null ? '?round=' + encodeURIComponent(round) : ''
+  return `/api/export/${encodeURIComponent(sample)}/tex${q}`
+}
+
 export async function getDoctor() {
   if (isMockMode()) {
     return {

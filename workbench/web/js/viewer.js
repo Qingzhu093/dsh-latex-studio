@@ -3,6 +3,7 @@
  */
 
 import { icons } from './icons.js'
+import { exportPdfUrl } from './api.js'
 
 let viewMode = 'single' // 'single' | 'compare'
 let pageIdx = 0
@@ -157,7 +158,14 @@ export function render(container, state, roundIndex) {
         </button>
       </div>
 
-      <div class="tabular">${esc(engineMeta)}</div>
+      <div class="colophon-group">
+        <span class="tabular">${esc(engineMeta)}</span>
+        ${
+          round?.pdfUrl
+            ? `<span class="dot-sep" aria-hidden="true">·</span><a class="colophon-link" href="${esc(exportPdfUrl(state.sample, round.round))}" download title="下载当前轮次编译生成的真实 PDF">${icons.download(12)}<span>导出 PDF</span></a>`
+            : ''
+        }
+      </div>
     </footer>
   `
 

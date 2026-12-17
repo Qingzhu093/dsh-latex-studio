@@ -52,9 +52,12 @@ function extractJumpLine(detail) {
   return m ? Number(m[1]) : null
 }
 
-function renderEvents(events) {
+function renderEvents(events, hasPresets = true) {
   if (!events || events.length === 0) {
-    return '<div style="font-size:12px;color:var(--ink-muted);line-height:1.65;">当前轮次尚未执行修复提案。点击右上角「修一轮」，观察门禁如何拦截违规改法并自动重试合规方案。</div>'
+    const tip = hasPresets
+      ? '当前轮次尚未执行修复提案。点击右上角「修一轮」，观察门禁如何拦截违规改法并自动重试合规方案。'
+      : '当前轮次尚无修订记录。点击右上角「编辑源码」在线改稿，即可实时触发 Guard 内容保全与 Policy 反伪修复门禁校验。'
+    return `<div style="font-size:12px;color:var(--ink-muted);line-height:1.65;">${tip}</div>`
   }
   return `
     <div class="event-stream">
@@ -108,6 +111,98 @@ function renderEvents(events) {
         })
         .join('')}
     </div>
+  `
+}
+
+function renderAuditSection(audit) {
+  if (!audit || !audit.ok) return ''
+  const tpl = audit.template || {}
+  const bib = audit.bib || {}
+  const lintFindings = (audit.lint?.findings || []).slice(0, 6)
+  const forbiddenHits = tpl.forbiddenPackageHits || []
+  const macroHits = tpl.macroSubstitutionHits || []
+  const missingBib = bib.missingInBib || []
+  const uncitedBib = bib.uncited || []
+
+  const colLabel = tpl.columnType === 'double' ? '双栏' : '单栏'
+  const bibSummary =
+    (bib.files || []).length > 0
+      ? `条目 ${bib.entryCount ?? 0} · 缺引 ${missingBib.length} · 孤立 ${uncitedBib.length}`
+      : '未检测到 .bib 文件'
+
+  const rows = []
+  for (const hit of forbiddenHits) {
+    rows.push(`
+      <div class="audit-row warn">
+        <span class="metric-tag err">宏包冲突</span>
+        <span class="audit-copy">${esc(hit.message)}</span>
+      </div>
+    `)
+  }
+  for (const hit of macroHits) {
+    rows.push(`
+      <div class="audit-row">
+        <span class="metric-tag">宏替换</span>
+        <span class="audit-copy">${esc(hit.macro)} — ${esc(hit.advice)}</span>
+      </div>
+    `)
+  }
+  if (missingBib.length > 0) {
+    rows.push(`
+      <div class="audit-row warn">
+        <span class="metric-tag err">缺失文献</span>
+        <span class="audit-copy tabular">${esc(missingBib.join(', '))}</span>
+      </div>
+    `)
+  }
+  if (uncitedBib.length > 0) {
+    rows.push(`
+      <div class="audit-row">
+        <span class="metric-tag">孤立文献</span>
+        <span class="audit-copy tabular">${esc(uncitedBib.join(', '))}</span>
+      </div>
+    `)
+  }
+  for (const f of lintFindings) {
+    const isErr = f.severity === 'critical' || f.severity === 'major'
+    rows.push(`
+      <button class="metric-row ${f.line ? '' : 'static'}" type="button" data-jump="${f.line ?? ''}" title="${f.line ? '点击定位到源码第 ' + f.line + ' 行' : ''}">
+        <span class="metric-main">
+          <span class="metric-tag ${isErr ? 'err' : ''}">${esc(f.rule)}</span>
+          <span class="metric-detail">${f.line ? 'L' + f.line + ' · ' : ''}${esc(f.message)}</span>
+        </span>
+      </button>
+    `)
+  }
+
+  return `
+    <section class="section-block">
+      <div class="eyebrow">
+        <span>TEMPLATE &amp; AUDIT</span>
+        <span class="tabular">${esc(tpl.id || tpl.documentClass || 'generic')} · ${colLabel}</span>
+      </div>
+      <div class="gate-strip">
+        <div class="gate-col">
+          <div class="gate-head">
+            ${icons.book(13)}
+            <span>${esc(tpl.name || '通用文档类')}</span>
+          </div>
+          <div class="gate-meta">表宽 ${esc(tpl.defaultTableWidth || '\\linewidth')}${tpl.expectedPages ? ' · 建议 ' + tpl.expectedPages + ' 页' : ''}</div>
+        </div>
+        <div class="gate-col">
+          <div class="gate-head">
+            <span>BibTeX 对账</span>
+            <span class="gate-status-text ${missingBib.length > 0 ? 'fail' : ''}">${missingBib.length > 0 ? '缺引' : '就绪'}</span>
+          </div>
+          <div class="gate-meta">${esc(bibSummary)}</div>
+        </div>
+      </div>
+      ${
+        rows.length > 0
+          ? `<div class="audit-list">${rows.join('')}</div>`
+          : `<div class="gate-meta" style="color:var(--pine);">模板宏包合规，静态 Lint 与 BibTeX 审计无异常。</div>`
+      }
+    </section>
   `
 }
 
@@ -215,8 +310,11 @@ export function render(container, state, roundIndex, { onJumpLine } = {}) {
           <span>DECISION LOG</span>
           <span class="tabular">${(round.events || []).length} 条记录</span>
         </div>
-        ${renderEvents(round.events)}
+        ${renderEvents(round.events, state?.hasPresets !== false)}
       </section>
+
+      <!-- 4. 模板规范、静态 Lint 与 BibTeX 文献审计 -->
+      ${renderAuditSection(round.audit)}
     </div>
   `
 
