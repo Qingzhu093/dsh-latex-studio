@@ -24,6 +24,12 @@ const appState = {
   instruction: '',
   liveProgress: null,
   progressTimer: null,
+  liveRunning: false,
+  liveTrace: [],
+  liveSource: null,
+  liveES: null,
+  watchES: null,
+  watchInfo: null,
   starters: [],
   selectedStarter: 'ctexart_cn',
   pendingFile: null,
@@ -85,7 +91,7 @@ function updateControls() {
   const rounds = state?.rounds || []
   const hasRounds = rounds.length > 0
   const hasPresets = Boolean(state?.hasPresets)
-  const isCustomProject = state?.source === 'project'
+  const isCustomProject = state?.source === 'project' || state?.source === 'linked'
   const modeSel = $('#modeSelect')
   const presetOpt = modeSel.querySelector('option[value="preset"]')
 
@@ -94,7 +100,7 @@ function updateControls() {
     presetOpt.textContent = hasPresets ? '离线预设演示' : '离线预设（仅内置样例）'
   }
   if (!hasPresets && modeSel.value === 'preset') {
-    modeSel.value = 'dsh'
+    modeSel.value = 'dsh_live'
   }
   const mode = modeSel.value
 
@@ -103,19 +109,27 @@ function updateControls() {
   const rollback = $('#btnRollback')
   const delBtn = $('#btnDeleteProject')
 
-  if (!hasRounds) {
-    primary.innerHTML = `${icons.play(12)}<span>编译原稿</span>`
-    primary.dataset.action = 'compile'
+  if (appState.liveRunning) {
+    primary.innerHTML = `${icons.stop(11)}<span>停止 DSH</span>`
+    primary.dataset.action = 'stop-live'
+    primary.classList.add('is-stop')
     secondary.classList.add('hidden')
   } else {
-    const ctaText = mode === 'dsh' ? 'DSH 修一轮' : (mode === 'llm' ? '模型修一轮' : '预设修一轮')
-    primary.innerHTML = `${icons.step(13)}<span>${ctaText}</span>`
-    primary.dataset.action = 'fix'
-    secondary.innerHTML = `${icons.refresh(12)}<span>重编</span>`
-    secondary.classList.remove('hidden')
+    primary.classList.remove('is-stop')
+    if (!hasRounds) {
+      primary.innerHTML = `${icons.play(12)}<span>编译原稿</span>`
+      primary.dataset.action = 'compile'
+      secondary.classList.add('hidden')
+    } else {
+      const ctaText = mode === 'dsh_live' ? '启动 DSH 闭环' : (mode === 'dsh' ? 'DSH 单轮精修' : '预设修一轮')
+      primary.innerHTML = `${icons.step(13)}<span>${ctaText}</span>`
+      primary.dataset.action = mode === 'dsh_live' ? 'live' : 'fix'
+      secondary.innerHTML = `${icons.refresh(12)}<span>重编</span>`
+      secondary.classList.remove('hidden')
+    }
   }
 
-  const canRollback = hasRounds && appState.roundIndex < rounds.length - 1
+  const canRollback = !appState.liveRunning && hasRounds && appState.roundIndex < rounds.length - 1
   if (canRollback) {
     rollback.innerHTML = `${icons.undo(12)}<span>回滚至 R${appState.roundIndex}</span>`
     rollback.classList.remove('hidden')
@@ -124,16 +138,18 @@ function updateControls() {
   }
 
   delBtn.classList.toggle('hidden', !isCustomProject)
+  delBtn.title = state?.source === 'linked' ? '取消监听此本地目录（不删除原文件）' : '删除当前导入的项目'
   modeSel.classList.remove('hidden')
   $('#modeSep').classList.remove('hidden')
 
-  primary.disabled = appState.busy
-  secondary.disabled = appState.busy
-  rollback.disabled = appState.busy || !canRollback
-  delBtn.disabled = appState.busy
-  $('#btnImport').disabled = appState.busy
-  $('#sampleSelect').disabled = appState.busy
-  modeSel.disabled = appState.busy
+  const locked = appState.busy || appState.liveRunning
+  primary.disabled = appState.liveRunning ? false : appState.busy
+  secondary.disabled = locked
+  rollback.disabled = locked || !canRollback
+  delBtn.disabled = locked
+  $('#btnImport').disabled = locked
+  $('#sampleSelect').disabled = locked
+  modeSel.disabled = locked
 }
 
 function startProgressPolling(sample) {
@@ -170,9 +186,13 @@ function renderAuditOnly() {
     onJumpLine: jumpToSourceLine,
     mode: $('#modeSelect').value,
     busy: appState.busy,
+    liveRunning: appState.liveRunning,
+    liveTrace: appState.liveTrace,
+    watchInfo: appState.watchInfo,
     instruction: appState.instruction,
     onInstructionChange: (val) => { appState.instruction = val },
-    onRunFix: runFix,
+    onRunFix: () => ($('#modeSelect').value === 'dsh_live' ? runLiveDsh() : runFix()),
+    onSyncWatch: runSyncWatchDir,
     liveProgress: appState.liveProgress,
   })
 }
@@ -191,8 +211,8 @@ function setInspectorTab(tab) {
 
 function renderSampleSelect() {
   const sel = $('#sampleSelect')
-  const demos = appState.samples.filter((s) => s.source !== 'project')
-  const projects = appState.samples.filter((s) => s.source === 'project')
+  const demos = appState.samples.filter((s) => s.source !== 'project' && s.source !== 'linked')
+  const projects = appState.samples.filter((s) => s.source === 'project' || s.source === 'linked')
 
   const renderOpts = (list) =>
     list.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')
@@ -200,7 +220,7 @@ function renderSampleSelect() {
   if (projects.length > 0) {
     sel.innerHTML = `
       <optgroup label="内置演示样例">${renderOpts(demos)}</optgroup>
-      <optgroup label="导入与新建工程">${renderOpts(projects)}</optgroup>
+      <optgroup label="导入、模板与实时监听">${renderOpts(projects)}</optgroup>
     `
   } else {
     sel.innerHTML = renderOpts(demos)
@@ -265,7 +285,8 @@ function jumpToSourceLine(lineNo) {
 
 function renderEditors() {
   const opts = {
-    busy: appState.busy,
+    busy: appState.busy || appState.liveRunning,
+    liveSource: appState.liveSource,
     onSubmitEdit: runEdit,
     onSyncSwitch: renderEditors,
   }
@@ -402,12 +423,207 @@ async function runRollback() {
   }
 }
 
+function closeLiveStream() {
+  if (appState.liveES) {
+    appState.liveES.close()
+    appState.liveES = null
+  }
+}
+
+function closeWatchStream() {
+  if (appState.watchES) {
+    appState.watchES.close()
+    appState.watchES = null
+  }
+  appState.watchInfo = null
+}
+
+function handleStreamEvent(ev, isWatch = false) {
+  if (!ev || typeof ev !== 'object') return
+  const type = ev.type
+
+  if (type === 'watch_ready' || type === 'watch_meta') {
+    appState.watchInfo = {
+      dir: ev.dir || appState.state?.linkedDir,
+      studioMeta: ev.studioMeta || appState.watchInfo?.studioMeta || null,
+    }
+    renderAuditOnly()
+    return
+  }
+
+  if (type === 'source_sync') {
+    appState.liveSource = {
+      tex: ev.tex,
+      diff: ev.diff,
+      tool: ev.tool,
+      guard: ev.guard,
+      policy: ev.policy,
+    }
+    if (!isWatch) {
+      appState.liveTrace.push(ev)
+      $('#statusNotice').innerHTML = `<span class="spinner" aria-hidden="true"></span><span>源码实时同步 · ${esc(ev.tool || 'edit')}</span>`
+    } else {
+      $('#statusNotice').textContent = '检测到外部源码变更'
+    }
+    renderEditors()
+    renderAuditOnly()
+    return
+  }
+
+  if (type === 'checkpoint') {
+    appState.liveSource = null
+    if (ev.state) {
+      appState.state = ev.state
+      appState.roundIndex = Math.max(0, (ev.state.rounds?.length || 1) - 1)
+      editor.resetDraft()
+    }
+    if (ev.studioMeta) {
+      appState.watchInfo = { ...(appState.watchInfo || {}), studioMeta: ev.studioMeta }
+    }
+    const latest = appState.state?.rounds?.[appState.roundIndex]
+    const sc = latest?.score?.total ?? 0
+    if (isWatch) {
+      $('#statusNotice').textContent = `外部同步 R${appState.roundIndex} (${sc}分)`
+    } else {
+      $('#statusNotice').innerHTML = `<span class="spinner" aria-hidden="true"></span><span>已同步 R${appState.roundIndex} · ${sc} 分</span>`
+    }
+    renderAll()
+    return
+  }
+
+  if (type === 'tool_call') {
+    appState.liveTrace.push(ev)
+    $('#statusNotice').innerHTML = `<span class="spinner" aria-hidden="true"></span><span>DSH 调用 ${esc(ev.tool)}…</span>`
+    renderAuditOnly()
+    return
+  }
+
+  if (type === 'tool_result' || type === 'thinking' || type === 'assistant_text') {
+    appState.liveTrace.push(ev)
+    renderAuditOnly()
+    return
+  }
+
+  if (type === 'error') {
+    appState.liveTrace.push(ev)
+    showError(ev.message || '实时同步出错')
+    renderAuditOnly()
+    return
+  }
+
+  if (type === 'session_end') {
+    appState.liveTrace.push(ev)
+    appState.liveRunning = false
+    appState.liveSource = null
+    closeLiveStream()
+    if (ev.state) {
+      appState.state = ev.state
+      appState.roundIndex = Math.max(0, (ev.state.rounds?.length || 1) - 1)
+      editor.resetDraft()
+    }
+    const latest = appState.state?.rounds?.[appState.roundIndex]
+    const sc = latest?.score?.total ?? 0
+    $('#statusNotice').textContent = ev.stopped ? '已停止 DSH' : (ev.ok ? `DSH 收敛 · ${sc} 分` : 'DSH 异常结束')
+    renderAll()
+  }
+}
+
+function attachLiveEventSource(sample) {
+  closeLiveStream()
+  const es = new EventSource(api.liveStreamUrl(sample))
+  appState.liveES = es
+  es.onmessage = (msg) => {
+    try {
+      const ev = JSON.parse(msg.data)
+      handleStreamEvent(ev, false)
+    } catch {
+      /* ignore malformed frame */
+    }
+  }
+  es.onerror = () => {
+    if (!appState.liveRunning) {
+      closeLiveStream()
+    }
+  }
+}
+
+function attachWatchEventSource(sample) {
+  closeWatchStream()
+  if (!appState.state?.linkedDir) return
+  const es = new EventSource(api.watchStreamUrl(sample))
+  appState.watchES = es
+  es.onmessage = (msg) => {
+    try {
+      const ev = JSON.parse(msg.data)
+      handleStreamEvent(ev, true)
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+async function runLiveDsh() {
+  clearError()
+  const sample = appState.sample
+  const instr = appState.instruction.trim()
+  appState.liveTrace = []
+  appState.liveSource = null
+  appState.liveRunning = true
+  setInspectorTab('audit')
+  $('#statusNotice').innerHTML = `<span class="spinner" aria-hidden="true"></span><span>正在启动 DSH 实时闭环…</span>`
+  updateControls()
+  renderAuditOnly()
+
+  try {
+    const res = await api.startLiveDsh(sample, instr)
+    if (res.state) {
+      appState.state = res.state
+      appState.roundIndex = Math.max(0, (res.state.rounds?.length || 1) - 1)
+      renderAll()
+    }
+    if (instr) appState.instruction = ''
+    attachLiveEventSource(sample)
+  } catch (err) {
+    appState.liveRunning = false
+    $('#statusNotice').textContent = ''
+    showError(err.message)
+    updateControls()
+    renderAuditOnly()
+  }
+}
+
+async function runStopLiveDsh() {
+  try {
+    await api.stopLiveDsh(appState.sample)
+  } catch (err) {
+    showError(err.message)
+  }
+}
+
+async function runSyncWatchDir() {
+  clearError()
+  setBusy(true, '同步外部目录…')
+  try {
+    const data = await api.syncWatchDir(appState.sample)
+    appState.state = data
+    appState.roundIndex = Math.max(0, (data.rounds?.length || 1) - 1)
+    appState.liveSource = null
+    setBusy(false, '已同步最新状态')
+    renderAll()
+  } catch (err) {
+    setBusy(false, '')
+    showError(err.message)
+  }
+}
+
 async function runDeleteCurrentProject() {
-  if (!appState.state || appState.state.source !== 'project') return
+  if (!appState.state || (appState.state.source !== 'project' && appState.state.source !== 'linked')) return
   const targetId = appState.sample
   const targetName = appState.state.name || targetId
   clearError()
-  setBusy(true, `删除「${targetName}」…`)
+  closeLiveStream()
+  closeWatchStream()
+  setBusy(true, `移除「${targetName}」…`)
   try {
     await api.deleteProject(targetId)
     await refreshSampleList('wide_table')
@@ -420,6 +636,11 @@ async function runDeleteCurrentProject() {
 
 async function loadState(sample) {
   clearError()
+  closeLiveStream()
+  closeWatchStream()
+  appState.liveRunning = false
+  appState.liveTrace = []
+  appState.liveSource = null
   editor.resetDraft()
   setBusy(true, '读取工程…')
   try {
@@ -430,6 +651,18 @@ async function loadState(sample) {
     renderSampleSelect()
     setBusy(false, '')
     renderAll()
+    if (data.linkedDir) {
+      attachWatchEventSource(appState.sample)
+    }
+    // 若后端该工程仍有正在跑的 DSH 会话，自动接续直播
+    const st = await api.getLiveStatus(appState.sample).catch(() => null)
+    if (st && st.running) {
+      appState.liveRunning = true
+      appState.liveTrace = st.trace || []
+      updateControls()
+      renderAuditOnly()
+      attachLiveEventSource(appState.sample)
+    }
   } catch (err) {
     setBusy(false, '')
     showError(err.message)
@@ -438,7 +671,7 @@ async function loadState(sample) {
 
 function setImportTab(tab) {
   showDialogError('')
-  const target = tab === 'starter' ? 'starter' : 'upload'
+  const target = tab === 'starter' ? 'starter' : (tab === 'watch' ? 'watch' : 'upload')
   document.querySelectorAll('[data-import-tab]').forEach((btn) => {
     const active = btn.dataset.importTab === target
     btn.classList.toggle('active', active)
@@ -596,6 +829,47 @@ async function handleStarterSubmit(ev) {
   }
 }
 
+async function handleWatchSubmit(ev) {
+  ev.preventDefault()
+  showDialogError('')
+  const dirPath = $('#watchDirInput').value.trim()
+  if (!dirPath) {
+    showDialogError('请输入本机论文文件夹的绝对路径。')
+    return
+  }
+  const submitBtn = $('#watchSubmit')
+  submitBtn.disabled = true
+  submitBtn.textContent = '挂载并初始化中…'
+  try {
+    const data = await api.attachLocalDir({
+      dirPath,
+      entry: $('#watchEntryInput').value.trim(),
+      name: $('#watchNameInput').value.trim(),
+      autoCompile: true,
+    })
+    $('#importDialog').close()
+    $('#watchDirInput').value = ''
+    $('#watchEntryInput').value = ''
+    $('#watchNameInput').value = ''
+    await refreshSampleList(data.sample)
+    appState.sample = data.sample
+    appState.state = data
+    appState.roundIndex = Math.max(0, (data.rounds?.length || 1) - 1)
+    appState.liveTrace = []
+    appState.liveSource = null
+    editor.resetDraft()
+    setInspectorTab('audit')
+    setBusy(false, '已挂载实时监听')
+    renderAll()
+    attachWatchEventSource(data.sample)
+  } catch (err) {
+    showDialogError(err.message)
+  } finally {
+    submitBtn.disabled = false
+    submitBtn.textContent = '挂载并实时监听'
+  }
+}
+
 async function refreshDoctor(openModal = false) {
   const dot = $('#doctorDot')
   const label = $('#doctorLabel')
@@ -621,7 +895,7 @@ async function refreshDoctor(openModal = false) {
       const lmk = doc.latex?.latexmk
       const engines = Object.keys(doc.latex?.engines || {}).filter((k) => doc.latex.engines[k])
       const dshText = doc.dsh?.available
-        ? `dsh ${doc.dsh.version || ''} · profile=${doc.dsh.profile} · 已联通`
+        ? `dsh ${doc.dsh.version || ''} · profile=${doc.dsh.profile} · ${doc.dsh.pluginMounted ? '插件已挂载' : '已联通'}`
         : `未联通（${doc.dsh?.reason || '未检测到 dsh'}）`
       body.innerHTML = `
         <table class="swiss-table">
@@ -671,6 +945,7 @@ async function boot() {
   $('#importClose').addEventListener('click', () => importDialog.close())
   $('#uploadCancel').addEventListener('click', () => importDialog.close())
   $('#starterCancel').addEventListener('click', () => importDialog.close())
+  $('#watchCancel').addEventListener('click', () => importDialog.close())
   wireDialogLightDismiss(importDialog)
 
   document.querySelectorAll('[data-import-tab]').forEach((btn) => {
@@ -694,13 +969,16 @@ async function boot() {
 
   $('#uploadForm').addEventListener('submit', handleUploadSubmit)
   $('#starterForm').addEventListener('submit', handleStarterSubmit)
+  $('#watchForm').addEventListener('submit', handleWatchSubmit)
 
   $('#btnImport').addEventListener('click', () => openImportDialog('upload'))
   $('#btnDeleteProject').addEventListener('click', runDeleteCurrentProject)
   $('#btnDoctor').addEventListener('click', () => refreshDoctor(true))
   $('#btnPrimary').addEventListener('click', () => {
     const act = $('#btnPrimary').dataset.action
-    if (act === 'fix') runFix()
+    if (act === 'live') runLiveDsh()
+    else if (act === 'stop-live') runStopLiveDsh()
+    else if (act === 'fix') runFix()
     else if (act === 'edit') openSourceEditor()
     else runCompile()
   })

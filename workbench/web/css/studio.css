@@ -108,7 +108,7 @@ html, body {
 .quiet-selects {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -122,14 +122,14 @@ html, body {
   background: transparent;
   border: none;
   border-radius: 4px;
-  padding: 4px 6px;
+  padding: 4px 10px 4px 6px;
   font-family: var(--font-sans);
   font-size: 12.5px;
   font-weight: 500;
   color: var(--ink);
   cursor: pointer;
   outline: none;
-  max-width: 215px;
+  max-width: 225px;
   text-overflow: ellipsis;
 }
 
@@ -1680,4 +1680,211 @@ img-comparison-slider img {
   .live-status {
     display: none;
   }
+}
+
+/* --------------------------------------------------------------------------
+   方式 A（SSE 实时 DSH 插件工具流）& 方式 B（外部本地目录实时监听）样式
+   -------------------------------------------------------------------------- */
+.primary-cta.is-stop {
+  background: var(--ink);
+}
+
+.primary-cta.is-stop:hover:not(:disabled) {
+  background: #33333a;
+}
+
+.live-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 8px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--vermilion);
+}
+
+.live-dot-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--vermilion);
+  display: inline-block;
+  flex-shrink: 0;
+  animation: pulseDot 1.4s ease-in-out infinite;
+}
+
+.live-dot-pulse.pine {
+  background: var(--pine);
+}
+
+@keyframes pulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.8); }
+}
+
+.watch-banner {
+  padding: 11px 14px;
+  border-left: 2px solid var(--pine);
+  background: #f2f7f4;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.watch-banner-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.watch-path {
+  font-size: 11px;
+  color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quiet-inline-btn {
+  margin-left: auto;
+  border: 1px solid var(--hairline-strong);
+  background: #ffffff;
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.quiet-inline-btn:hover {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+
+.watch-intro {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  line-height: 1.65;
+}
+
+.watch-intro code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink);
+}
+
+.live-trace-box {
+  border-top: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--hairline);
+  padding: 10px 0 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.live-trace-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.trace-count {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ink-muted);
+}
+
+.live-trace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.trace-row {
+  padding: 5px 8px 5px 10px;
+  border-left: 2px solid var(--hairline-strong);
+  font-size: 11.5px;
+}
+
+.trace-row.plugin {
+  border-left-color: var(--ink);
+  background: var(--canvas);
+}
+
+.trace-row.sync {
+  border-left-color: var(--pine);
+}
+
+.trace-row.blocked {
+  border-left-color: var(--vermilion);
+  background: var(--vermilion-wash);
+}
+
+.trace-head {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+
+.trace-tool {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink);
+  flex-shrink: 0;
+}
+
+.trace-args {
+  color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.trace-status {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.trace-status.ok { color: var(--pine); }
+.trace-status.run { color: var(--ochre); }
+.trace-status.fail { color: var(--vermilion); }
+
+.trace-thought {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  line-height: 1.55;
+  padding-left: 10px;
+  border-left: 1px solid var(--hairline);
+}
+
+.trace-summary {
+  font-size: 12px;
+  color: var(--ink);
+  line-height: 1.6;
+  padding: 6px 10px;
+  border-left: 2px solid var(--pine);
+  background: #f4f8f6;
+}
+
+.trace-note.fail {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--vermilion-hover);
+  line-height: 1.5;
 }

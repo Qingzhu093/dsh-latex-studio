@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -31,6 +31,7 @@ import fixer  # noqa: E402
 import project_io  # noqa: E402
 import scoring  # noqa: E402
 import templates_catalog  # noqa: E402
+from live_session import live_manager, watch_linked_directory_sse  # noqa: E402
 from progress import tracker  # noqa: E402
 
 DEMOS_DIR = REPO_ROOT / "demos"
@@ -46,6 +47,15 @@ PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
 _DEMO_ORDER = ("wide_table", "chinese_ctex", "ieee_twocol")
 
 app = FastAPI(title="dsh-latex-studio Visual Workbench", version="0.6.0")
+
+
+@app.middleware("http")
+async def _no_cache_dev_assets(request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith("/js/") or path.startswith("/css/"):
+        response.headers["Cache-Control"] = "no-store, must-revalidate"
+    return response
 
 
 class SampleRequest(BaseModel):
@@ -81,6 +91,18 @@ class ImportProjectRequest(BaseModel):
     filename: str
     contentBase64: str
     autoCompile: bool = True
+
+
+class AttachDirRequest(BaseModel):
+    dirPath: str
+    entry: str | None = None
+    name: str | None = None
+    autoCompile: bool = True
+
+
+class LiveStartRequest(BaseModel):
+    sample: str
+    instruction: str = ""
 
 
 def _validate_sample_id(sample: str) -> None:
@@ -174,16 +196,27 @@ def _safe_audit(work_dir: Path, entry: str) -> dict[str, Any] | None:
         return None
 
 
+def _work_dir_for(sample: str, meta: dict[str, Any]) -> Path:
+    """外部实时挂载目录直接操作真实路径；普通样例/导入项目操作隔离工作副本。"""
+    linked = meta.get("linkedDir")
+    if linked:
+        return Path(str(linked)).resolve()
+    return _run_dir(sample) / "work"
+
+
 def _empty_state(sample: str, sample_dir: Path, source: str) -> dict[str, Any]:
     meta = _load_meta(sample_dir)
     entry = meta.get("entry", "main.tex")
-    entry_path = sample_dir / entry
+    linked_dir = meta.get("linkedDir")
+    src_root = Path(linked_dir) if linked_dir else sample_dir
+    entry_path = src_root / entry
     source_tex = entry_path.read_text(encoding="utf-8", errors="replace") if entry_path.is_file() else ""
     return {
         "sample": sample,
         "name": meta.get("name", sample),
         "description": meta.get("description", ""),
-        "source": source,
+        "source": "linked" if linked_dir else source,
+        "linkedDir": linked_dir,
         "hasPresets": _has_presets(sample_dir),
         "entry": entry,
         "pageBudget": meta.get("pageBudget"),
@@ -194,28 +227,37 @@ def _empty_state(sample: str, sample_dir: Path, source: str) -> dict[str, Any]:
 
 
 def _compile_baseline(sample: str) -> dict[str, Any]:
-    """从项目源文件重建工作副本并执行 R0 基线编译、门禁快照与工程审计。"""
+    """从项目源文件重建工作副本（或直连外部挂载目录）并执行 R0 基线编译、门禁快照与工程审计。"""
     sample_dir, source = _resolve_sample(sample)
     meta = _load_meta(sample_dir)
     entry = meta.get("entry", "main.tex")
     page_budget = meta.get("pageBudget")
+    linked_dir = meta.get("linkedDir")
 
-    tracker.start(sample, "准备编译沙箱", f"入口 {entry}")
+    tracker.start(sample, "准备编译环境", f"入口 {entry}")
     try:
         run_root = _run_dir(sample)
-        if run_root.exists():
-            shutil.rmtree(run_root)
-        work_dir = run_root / "work"
-        shutil.copytree(sample_dir, work_dir, ignore=shutil.ignore_patterns("presets", ".latex-studio"))
+        if linked_dir:
+            work_dir = Path(str(linked_dir)).resolve()
+            if not work_dir.is_dir():
+                raise HTTPException(status_code=400, detail=f"外部挂载目录已不存在：{work_dir}")
+            rounds_dir = run_root / "rounds"
+            if rounds_dir.exists():
+                shutil.rmtree(rounds_dir, ignore_errors=True)
+        else:
+            if run_root.exists():
+                shutil.rmtree(run_root)
+            work_dir = run_root / "work"
+            shutil.copytree(sample_dir, work_dir, ignore=shutil.ignore_patterns("presets", ".latex-studio"))
 
         entry_path = work_dir / entry
         if not entry_path.is_file():
             raise HTTPException(status_code=400, detail=f"找不到入口文件：{entry}")
-        r0_tex = entry_path.read_text(encoding="utf-8", errors="replace")
+        r0_tex = entry_path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
 
         tracker.update(sample, "MiKTeX 编译与渲染页图", "正在调用本地引擎与 Poppler")
         try:
-            compile_res = bridge_client.compile_project(work_dir, entry=entry, clean=True)
+            compile_res = bridge_client.compile_project(work_dir, entry=entry, clean=not bool(linked_dir))
             check_res = bridge_client.check_candidate(r0_tex, r0_tex, r0_tex)
         except bridge_client.BridgeError as exc:
             raise HTTPException(status_code=500, detail=f"编译调用失败：{exc}") from exc
@@ -267,7 +309,8 @@ def _compile_baseline(sample: str) -> dict[str, Any]:
             "sample": sample,
             "name": meta.get("name", sample),
             "description": meta.get("description", ""),
-            "source": source,
+            "source": "linked" if linked_dir else source,
+            "linkedDir": linked_dir,
             "hasPresets": _has_presets(sample_dir),
             "entry": entry,
             "pageBudget": page_budget,
@@ -279,6 +322,100 @@ def _compile_baseline(sample: str) -> dict[str, Any]:
         return state
     finally:
         tracker.finish(sample, "R0 已就绪")
+
+
+def _sync_checkpoint(sample: str, reason: str, extra_events: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    """将工作目录（方式 A 实时 DSH 或方式 B 外部目录）当前真实源码与编译结果同步为一个新检查点。"""
+    sample_dir, _source = _resolve_sample(sample)
+    meta = _load_meta(sample_dir)
+    state = _load_state(sample)
+    if state is None or not state.get("rounds"):
+        return _compile_baseline(sample)
+
+    rounds: list[dict[str, Any]] = state["rounds"]
+    r0_tex = rounds[0]["tex"]
+    prev_round = rounds[-1]
+    prev_tex = prev_round["tex"]
+    entry = state.get("entry", "main.tex")
+    page_budget = state.get("pageBudget")
+    work_dir = _work_dir_for(sample, meta)
+    entry_path = work_dir / entry
+    if not entry_path.is_file():
+        return None
+
+    cur_tex = entry_path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    compile_res = bridge_client.compile_project(work_dir, entry=entry, clean=False)
+    check_res = bridge_client.check_candidate(r0_tex, prev_tex, cur_tex)
+    guard = check_res.get("guard", {"ok": True, "lost": []})
+    policy = check_res.get("policy", {"ok": True, "violations": []})
+    audit_res = _safe_audit(work_dir, entry)
+    score = scoring.compute_score(compile_res, guard, policy, page_budget)
+    defects = scoring.extract_defects(compile_res)
+
+    # 若源码、得分与编译状态均未发生变化，避免生成冗余空检查点
+    prev_score = int((prev_round.get("score") or {}).get("total") or 0)
+    cur_score = int(score.get("total") or 0)
+    if (
+        cur_tex == prev_tex
+        and cur_score == prev_score
+        and bool(compile_res.get("ok")) == bool((prev_round.get("compile") or {}).get("ok"))
+        and len(compile_res.get("overfull") or []) == len((prev_round.get("compile") or {}).get("overfull") or [])
+    ):
+        return None
+
+    next_round_no = len(rounds)
+    page_urls, pdf_url = _archive_round_artifacts(
+        sample,
+        next_round_no,
+        compile_res.get("pages", []),
+        compile_res.get("pdfPath"),
+    )
+    diff_text = scoring.make_unified_diff(prev_tex, cur_tex, fromfile=f"R{next_round_no - 1}", tofile=f"R{next_round_no}")
+
+    events: list[dict[str, Any]] = []
+    for ev in extra_events or []:
+        if ev.get("type") == "blocked":
+            events.append(ev)
+    events.append(
+        {
+            "type": "accepted" if (guard.get("ok") and policy.get("ok") and compile_res.get("ok")) else "blocked",
+            "attempt": len(events) + 1,
+            "name": reason,
+            "source": "dsh_live",
+            "summary": f"实时同步检查点：得分 {prev_score} → {cur_score}，剩余溢出 {len(compile_res.get('overfull') or [])} 处。",
+            "reasons": [] if (guard.get("ok") and policy.get("ok")) else _build_gate_reasons(guard, policy),
+        }
+    )
+
+    new_round = {
+        "round": next_round_no,
+        "label": f"R{next_round_no} {reason}",
+        "tex": cur_tex,
+        "diff": diff_text,
+        "compile": {
+            "ok": compile_res.get("ok", False),
+            "engine": compile_res.get("engine"),
+            "via": compile_res.get("via"),
+            "durationMs": compile_res.get("durationMs"),
+            "renderBackend": compile_res.get("renderBackend"),
+            "pageCount": compile_res.get("pageCount", 0),
+            "errors": compile_res.get("errors", []),
+            "overfull": compile_res.get("overfull", []),
+            "missingCitations": compile_res.get("missingCitations", []),
+        },
+        "defects": defects,
+        "pages": page_urls,
+        "pdfUrl": pdf_url,
+        "score": score,
+        "guard": guard,
+        "policy": policy,
+        "audit": audit_res,
+        "events": events,
+    }
+    rounds.append(new_round)
+    state["currentRound"] = next_round_no
+    _save_state(sample, state)
+    return state
 
 
 def _build_gate_reasons(guard: dict[str, Any], policy: dict[str, Any]) -> list[dict[str, Any]]:
@@ -352,7 +489,8 @@ def api_samples() -> list[dict[str, Any]]:
                         "description": meta.get("description", ""),
                         "pageBudget": meta.get("pageBudget"),
                         "entry": meta.get("entry", "main.tex"),
-                        "source": "project",
+                        "source": "linked" if meta.get("linkedDir") else "project",
+                        "linkedDir": meta.get("linkedDir"),
                         "hasPresets": _has_presets(child),
                         "templateHint": meta.get("templateHint", ""),
                         "createdAt": meta.get("createdAt", 0),
@@ -455,12 +593,58 @@ def api_import_project(req: ImportProjectRequest) -> dict[str, Any]:
     return _empty_state(project_id, proj_dir, "project")
 
 
+@app.post("/api/projects/attach-dir")
+def api_attach_dir(req: AttachDirRequest) -> dict[str, Any]:
+    """方式 B：挂载本机任意已有 LaTeX 工程目录（与 DSH Desktop / 外部 CLI 实时联动）。"""
+    raw_dir = str(req.dirPath or "").strip().strip('"').strip("'")
+    if not raw_dir:
+        raise HTTPException(status_code=400, detail="请填写本机工程目录的绝对路径。")
+    target_dir = Path(raw_dir).expanduser().resolve()
+    if not target_dir.is_dir():
+        raise HTTPException(status_code=400, detail=f"找不到指定目录：{target_dir}")
+    if target_dir == target_dir.parent:
+        raise HTTPException(status_code=400, detail="不允许直接挂载磁盘根目录，请选择具体论文文件夹。")
+
+    entry = (req.entry or "").strip().replace("\\", "/")
+    if entry:
+        candidate = (target_dir / entry).resolve()
+        if target_dir not in candidate.parents or not candidate.is_file():
+            raise HTTPException(status_code=400, detail=f"目录中找不到入口文件：{entry}")
+    else:
+        try:
+            entry = project_io.detect_entry_tex(target_dir)
+        except project_io.ImportProjectError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    display_name = (req.name or "").strip() or target_dir.name
+    project_id = project_io.slugify_project_id(display_name, prefix="watch")
+    proj_dir = PROJECTS_DIR / project_id
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    meta = {
+        "id": project_id,
+        "name": f"监听 · {display_name[:18]}",
+        "description": f"实时监听本机目录：{target_dir}（入口 {entry}）",
+        "entry": entry,
+        "linkedDir": str(target_dir),
+        "pageBudget": None,
+        "templateHint": "linked",
+        "createdAt": time.time(),
+    }
+    (proj_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if req.autoCompile:
+        return _compile_baseline(project_id)
+    return _empty_state(project_id, proj_dir, "linked")
+
+
 @app.delete("/api/projects/{project_id}")
 def api_delete_project(project_id: str) -> dict[str, Any]:
     _validate_sample_id(project_id)
     proj_dir = PROJECTS_DIR / project_id
     if not proj_dir.is_dir():
-        raise HTTPException(status_code=404, detail="仅支持删除用户新建或导入的项目。")
+        raise HTTPException(status_code=404, detail="仅支持删除用户新建、导入或挂载监听的项目。")
+    live_manager.stop(project_id)
+    # 仅移除工作台元数据与运行缓存，绝对不触碰外部 linkedDir 原始论文目录
     shutil.rmtree(proj_dir, ignore_errors=True)
     shutil.rmtree(_run_dir(project_id), ignore_errors=True)
     return {"ok": True, "deleted": project_id}
@@ -512,7 +696,7 @@ def api_fix(req: FixRequest) -> dict[str, Any]:
     next_round_no = len(rounds)
     entry = state.get("entry", "main.tex")
     page_budget = state.get("pageBudget")
-    work_dir = _run_dir(req.sample) / "work"
+    work_dir = _work_dir_for(req.sample, _load_meta(sample_dir))
     entry_path = work_dir / entry
 
     events: list[dict[str, Any]] = []
@@ -820,7 +1004,7 @@ def api_edit(req: EditRequest) -> dict[str, Any]:
     next_round_no = len(rounds)
     entry = state.get("entry", "main.tex")
     page_budget = state.get("pageBudget")
-    work_dir = _run_dir(req.sample) / "work"
+    work_dir = _work_dir_for(req.sample, _load_meta(sample_dir))
     entry_path = work_dir / entry
     edit_label = (req.label or "手动修订").strip()[:24] or "手动修订"
     cand_diff = scoring.make_unified_diff(prev_tex, new_tex, fromfile=f"R{next_round_no - 1}", tofile=f"R{next_round_no}")
@@ -935,9 +1119,108 @@ def api_edit(req: EditRequest) -> dict[str, Any]:
     return state
 
 
+@app.post("/api/live/start")
+def api_live_start(req: LiveStartRequest) -> dict[str, Any]:
+    """方式 A：启动挂载了 dsh-latex-studio 插件的本机 DSH 实时流式闭环。"""
+    sample_dir, _source = _resolve_sample(req.sample)
+    meta = _load_meta(sample_dir)
+    state = _load_state(req.sample)
+    if state is None or not state.get("rounds"):
+        state = _compile_baseline(req.sample)
+
+    rounds = state["rounds"]
+    r0_tex = rounds[0]["tex"]
+    cur_round = rounds[-1]
+    work_dir = _work_dir_for(req.sample, meta)
+    entry = state.get("entry", "main.tex")
+    try:
+        info = live_manager.start(
+            sample=req.sample,
+            work_dir=work_dir,
+            entry=entry,
+            r0_tex=r0_tex,
+            base_tex=cur_round["tex"],
+            defects=cur_round.get("defects") or scoring.extract_defects(cur_round["compile"]),
+            audit=cur_round.get("audit"),
+            instruction=req.instruction,
+            sync_checkpoint=_sync_checkpoint,
+        )
+    except fixer.FixerError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {**info, "state": state}
+
+
+@app.get("/api/live/stream/{sample}")
+def api_live_stream(sample: str) -> StreamingResponse:
+    """SSE 实时推送 DSH 思考、插件工具调用、源码改写 Diff 与页图检查点。"""
+    _resolve_sample(sample)
+    return StreamingResponse(
+        live_manager.subscribe(sample),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/live/stop/{sample}")
+def api_live_stop(sample: str) -> dict[str, Any]:
+    _resolve_sample(sample)
+    stopped = live_manager.stop(sample)
+    return {"ok": True, "stopped": stopped}
+
+
+@app.get("/api/live/status/{sample}")
+def api_live_status(sample: str) -> dict[str, Any]:
+    _resolve_sample(sample)
+    return live_manager.status(sample)
+
+
+@app.get("/api/watch/stream/{sample}")
+def api_watch_stream(sample: str) -> StreamingResponse:
+    """方式 B：SSE 实时监听已挂载的外部本机论文目录（联动 DSH Desktop / 外部 CLI）。"""
+    sample_dir, _source = _resolve_sample(sample)
+    meta = _load_meta(sample_dir)
+    linked_dir = meta.get("linkedDir")
+    if not linked_dir:
+        raise HTTPException(status_code=400, detail="当前项目不是外部挂载监听目录。")
+    target_dir = Path(str(linked_dir)).resolve()
+    if not target_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"外部挂载目录不存在：{target_dir}")
+
+    state = _load_state(sample)
+    entry = meta.get("entry", "main.tex")
+    entry_path = target_dir / entry
+    cur_tex = entry_path.read_text(encoding="utf-8", errors="replace") if entry_path.is_file() else ""
+    r0_tex = (state["rounds"][0]["tex"] if state and state.get("rounds") else cur_tex)
+    return StreamingResponse(
+        watch_linked_directory_sse(
+            sample=sample,
+            linked_dir=target_dir,
+            entry=entry,
+            r0_tex=r0_tex,
+            initial_tex=cur_tex,
+            sync_checkpoint=_sync_checkpoint,
+            is_live_running=lambda s: bool(live_manager.status(s).get("running")),
+        ),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/watch/sync/{sample}")
+def api_watch_sync(sample: str) -> dict[str, Any]:
+    """手动立即同步一次外部挂载目录的最新磁盘改动与编译产物。"""
+    sample_dir, _source = _resolve_sample(sample)
+    meta = _load_meta(sample_dir)
+    if not meta.get("linkedDir"):
+        raise HTTPException(status_code=400, detail="当前项目不是外部挂载监听目录。")
+    updated = _sync_checkpoint(sample, "手动同步外部目录", [])
+    return updated or _load_state(sample) or _empty_state(sample, sample_dir, "linked")
+
+
 @app.post("/api/rollback")
 def api_rollback(req: RollbackRequest) -> dict[str, Any]:
-    _resolve_sample(req.sample)
+    sample_dir, _source = _resolve_sample(req.sample)
+    meta = _load_meta(sample_dir)
     state = _load_state(req.sample)
     if state is None or not state.get("rounds"):
         raise HTTPException(status_code=400, detail="当前没有可回滚的编译记录。")
@@ -947,7 +1230,7 @@ def api_rollback(req: RollbackRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"无效的回滚轮次：R{req.round}")
 
     target_round = rounds[req.round]
-    work_dir = _run_dir(req.sample) / "work"
+    work_dir = _work_dir_for(req.sample, meta)
     entry_path = work_dir / state.get("entry", "main.tex")
     entry_path.write_text(target_round["tex"], encoding="utf-8")
 

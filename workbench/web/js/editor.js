@@ -112,15 +112,18 @@ export function highlightLine(container, lineNo) {
   row.classList.add('flash')
 }
 
-export function render(container, state, roundIndex, { busy = false, onSubmitEdit, onSyncSwitch } = {}) {
+export function render(container, state, roundIndex, { busy = false, liveSource = null, onSubmitEdit, onSyncSwitch } = {}) {
   if (!container) return
   const rounds = state?.rounds || []
   const round = rounds[roundIndex] || null
   const latestRound = rounds.length > 0 ? rounds[rounds.length - 1] : null
-  const tex = round ? round.tex : (state?.sourceTex || '')
+  const isViewingLatest = rounds.length === 0 || roundIndex === rounds.length - 1
+  const activeLive = isViewingLatest && liveSource ? liveSource : null
+  const tex = activeLive ? activeLive.tex : (round ? round.tex : (state?.sourceTex || ''))
+  const diffText = activeLive ? activeLive.diff : (round?.diff || '')
   const latestTex = latestRound ? latestRound.tex : (state?.sourceTex || '')
-  const hasDiff = Boolean(round?.diff && round.diff.trim())
-  const notes = lineAnnotations(round)
+  const hasDiff = Boolean(diffText && diffText.trim())
+  const notes = activeLive ? new Map() : lineAnnotations(round)
 
   const curKey = `${state?.sample || ''}:${rounds.length}`
   if (draftKey !== curKey) {
@@ -160,21 +163,25 @@ export function render(container, state, roundIndex, { busy = false, onSubmitEdi
       </div>
     `
   } else if (subTab === 'diff') {
-    bodyHtml = `<div class="source-scroll"><div class="diff-wrap">${renderDiffMarkup(round?.diff || '')}</div></div>`
+    bodyHtml = `<div class="source-scroll"><div class="diff-wrap">${renderDiffMarkup(diffText)}</div></div>`
   } else {
     bodyHtml = `<div class="source-scroll">${renderSourceLines(tex, notes)}</div>`
   }
 
+  const liveBadge = activeLive
+    ? `<span class="live-sync-pill"><span class="live-dot-pulse" aria-hidden="true"></span><span>LIVE · ${esc(activeLive.tool || 'sync')}</span></span>`
+    : ''
+
   container.innerHTML = `
     <div class="source-shell">
       <div class="source-subbar">
-        <span class="source-filename" title="${esc(state?.entry || 'main.tex')}">${esc(state?.entry || 'main.tex')}${round ? ' · R' + round.round : ''}</span>
+        <span class="source-filename" title="${esc(state?.entry || 'main.tex')}">${esc(state?.entry || 'main.tex')}${round ? ' · R' + round.round : ''}${liveBadge}</span>
         <div class="sub-switch" role="tablist">
           <button class="sub-tab ${subTab === 'source' ? 'active' : ''}" data-subtab="source" type="button">源码</button>
-          <button class="sub-tab ${subTab === 'diff' ? 'active' : ''}" data-subtab="diff" type="button" ${round ? '' : 'disabled'}>Diff${hasDiff ? ' ·' : ''}</button>
+          <button class="sub-tab ${subTab === 'diff' ? 'active' : ''}" data-subtab="diff" type="button" ${round || activeLive ? '' : 'disabled'}>Diff${hasDiff ? ' ·' : ''}</button>
           ${
             canEdit
-              ? `<button class="sub-tab ${subTab === 'edit' ? 'active' : ''}" data-subtab="edit" type="button">${icons.edit(11)}<span>编辑</span></button>`
+              ? `<button class="sub-tab ${subTab === 'edit' ? 'active' : ''}" data-subtab="edit" type="button" ${busy ? 'disabled' : ''}>${icons.edit(11)}<span>编辑</span></button>`
               : ''
           }
           <a class="sub-icon-link" href="${esc(texHref)}" download title="下载当前 .tex 源码">${icons.download(12)}</a>

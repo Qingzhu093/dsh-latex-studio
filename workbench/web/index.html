@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>dsh-latex-studio — 视觉排版校样台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231a1a1d'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='Georgia,serif' font-size='15' fill='%23faf9f5'%3ET%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/css/studio.css" />
+  <link rel="stylesheet" href="/css/studio.css?v=0.6.1" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/diff2html@3.4.48/bundles/css/diff2html.min.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/img-comparison-slider@8/dist/styles.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/diff2html@3.4.48/bundles/js/diff2html.min.js"></script>
@@ -24,9 +24,9 @@
           <button id="btnDeleteProject" class="icon-btn hidden" type="button" title="删除当前导入的项目" aria-label="删除当前导入的项目"></button>
           <span id="modeSep" class="dot-sep" aria-hidden="true">/</span>
           <select id="modeSelect" class="bare-select bare-select-muted" aria-label="选择修复引擎">
-            <option value="dsh">DSH 实时修复</option>
+            <option value="dsh_live">DSH 实时闭环</option>
             <option value="preset">离线预设演示</option>
-            <option value="llm">环境变量模型</option>
+            <option value="dsh">单轮精修</option>
           </select>
         </div>
       </div>
@@ -104,8 +104,9 @@
       <button id="importClose" class="icon-btn" type="button" aria-label="关闭弹窗"></button>
     </div>
     <div class="dialog-tabs" role="tablist">
-      <button class="insp-tab active" data-import-tab="upload" role="tab" aria-selected="true" type="button">上传 .tex / .zip 模板</button>
-      <button class="insp-tab" data-import-tab="starter" role="tab" aria-selected="false" type="button">从内置模板新建</button>
+      <button class="insp-tab active" data-import-tab="upload" role="tab" aria-selected="true" type="button">上传 .tex / .zip</button>
+      <button class="insp-tab" data-import-tab="starter" role="tab" aria-selected="false" type="button">内置模板新建</button>
+      <button class="insp-tab" data-import-tab="watch" role="tab" aria-selected="false" type="button">监听本地目录</button>
     </div>
     <div class="dialog-body">
       <div id="importError" class="dialog-error hidden" role="alert"></div>
@@ -155,9 +156,37 @@
           <button class="primary-cta" id="starterSubmit" type="submit">创建并编译</button>
         </div>
       </form>
+
+      <!-- 标签 3：挂载本地已有论文目录，与 DSH Desktop / 终端 CLI 实时同步 -->
+      <form id="watchForm" class="dialog-panel hidden" data-import-panel="watch">
+        <div class="watch-intro">
+          挂载本机正在编辑的论文文件夹（不复制成静态副本）。当你在 <strong>DSH Desktop</strong> 或终端 <code>dsh</code> CLI 中用插件修改并编译该目录时，校样台将自动实时同步源码、Diff、PDF 页图与得分。
+        </div>
+
+        <div class="field-row">
+          <label class="field-label" for="watchDirInput">本机论文文件夹绝对路径</label>
+          <input id="watchDirInput" class="swiss-input tabular" type="text" placeholder="例如：D:\papers\my_thesis" required />
+        </div>
+
+        <div class="field-grid">
+          <div class="field-row">
+            <label class="field-label" for="watchEntryInput">主入口 .tex（可选）</label>
+            <input id="watchEntryInput" class="swiss-input tabular" type="text" placeholder="留空自动识别 \documentclass" />
+          </div>
+          <div class="field-row">
+            <label class="field-label" for="watchNameInput">显示名称（可选）</label>
+            <input id="watchNameInput" class="swiss-input" type="text" maxlength="24" placeholder="默认使用文件夹名称" />
+          </div>
+        </div>
+
+        <div class="dialog-foot">
+          <button class="quiet-btn" id="watchCancel" type="button">取消</button>
+          <button class="primary-cta" id="watchSubmit" type="submit">挂载并实时监听</button>
+        </div>
+      </form>
     </div>
   </dialog>
 
-  <script type="module" src="/js/main.js"></script>
+  <script type="module" src="/js/main.js?v=0.6.1"></script>
 </body>
 </html>

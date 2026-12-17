@@ -24,4 +24,7 @@ export const icons = {
   edit: (s = 13) => base('<path d="M10.8 2.8l2.4 2.4-7.4 7.4-3 .6.6-3 7.4-7.4z"/>', s),
   trash: (s = 13) => base('<path d="M3.2 4.5h9.6"/><path d="M6 4.5V3.2h4v1.3"/><path d="M4.5 4.5l.6 8.3h5.8l.6-8.3"/>', s),
   book: (s = 13) => base('<path d="M3.2 3.2h3.6a2 2 0 0 1 2 2v7.6a1.6 1.6 0 0 0-1.6-1.6H3.2V3.2z"/><path d="M12.8 3.2H9.2a2 2 0 0 0-2 2v7.6a1.6 1.6 0 0 1 1.6-1.6h4V3.2z"/>', s),
+  stop: (s = 12) => base('<rect x="3.5" y="3.5" width="9" height="9" rx="1" fill="currentColor" stroke="none"/>', s),
+  folder: (s = 13) => base('<path d="M2.5 4.2h4l1.3 1.5h5.7v6.8h-11z"/>', s),
+  radio: (s = 13) => base('<circle cx="8" cy="8" r="1.5" fill="currentColor" stroke="none"/><path d="M5 11a4.2 4.2 0 0 1 0-6"/><path d="M11 5a4.2 4.2 0 0 1 0 6"/>', s),
 }

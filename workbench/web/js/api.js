@@ -126,6 +126,52 @@ export async function deleteProject(projectId) {
   })
 }
 
+export async function attachLocalDir({ dirPath, entry = '', name = '', autoCompile = true }) {
+  if (isMockMode()) {
+    throw new Error('当前处于 ?mock=1 假数据模式，无法挂载本地目录。')
+  }
+  return requestJson('/api/projects/attach-dir', {
+    method: 'POST',
+    body: JSON.stringify({ dirPath, entry, name, autoCompile }),
+  })
+}
+
+export async function startLiveDsh(sample, instruction = '') {
+  if (isMockMode()) {
+    throw new Error('当前处于 ?mock=1 假数据模式，无法启动实时 DSH 会话。')
+  }
+  return requestJson('/api/live/start', {
+    method: 'POST',
+    body: JSON.stringify({ sample, instruction }),
+  })
+}
+
+export async function stopLiveDsh(sample) {
+  if (isMockMode()) return { ok: true, stopped: false }
+  return requestJson('/api/live/stop/' + encodeURIComponent(sample), {
+    method: 'POST',
+  })
+}
+
+export async function getLiveStatus(sample) {
+  if (isMockMode()) return { running: false, trace: [] }
+  return requestJson('/api/live/status/' + encodeURIComponent(sample))
+}
+
+export function liveStreamUrl(sample) {
+  return '/api/live/stream/' + encodeURIComponent(sample)
+}
+
+export function watchStreamUrl(sample) {
+  return '/api/watch/stream/' + encodeURIComponent(sample)
+}
+
+export async function syncWatchDir(sample) {
+  return requestJson('/api/watch/sync/' + encodeURIComponent(sample), {
+    method: 'POST',
+  })
+}
+
 export function exportPdfUrl(sample, round) {
   const q = round != null ? '?round=' + encodeURIComponent(round) : ''
   return `/api/export/${encodeURIComponent(sample)}/pdf${q}`

@@ -138,12 +138,14 @@ def probe_dsh_cli(force_refresh: bool = False) -> dict[str, Any]:
     except Exception as exc:
         reason = str(exc)
 
+    plugin_dir = profile_dir / "node_modules" / "dsh-latex-studio"
     info = {
         "available": ok and profile_dir.is_dir(),
         "path": display_path,
         "version": version,
         "profile": profile,
         "profileReady": profile_dir.is_dir(),
+        "pluginMounted": plugin_dir.is_dir(),
         "reason": "" if (ok and profile_dir.is_dir()) else (reason or f"缺少 DSH profile：{profile}"),
     }
     _DSH_CACHE = info

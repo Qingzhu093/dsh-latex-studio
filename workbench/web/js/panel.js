@@ -56,8 +56,8 @@ function renderEvents(events, { mode = 'dsh' } = {}) {
   if (!events || events.length === 0) {
     const tip =
       mode === 'preset'
-        ? '当前为离线预设模式。点击右上角「修一轮」，观察门禁如何拦截违规改法并自动重试合规方案。'
-        : '点击右上角「DSH 修一轮」，本机 DeepSeek Harness 将基于上方真实编译溢出与门禁红线动态修订当前论文。'
+        ? '当前为离线预设模式。点击右上角「预设修一轮」，观察门禁如何拦截违规改法并自动重试合规方案。'
+        : '点击右上角「启动 DSH 闭环」，本机 DeepSeek Harness 将直接调用插件工具链实时修版并同步刷新左栏源码与中间页图。'
     return `<div style="font-size:12px;color:var(--ink-muted);line-height:1.65;">${tip}</div>`
   }
   return `
@@ -221,11 +221,108 @@ function renderAuditSection(audit) {
   `
 }
 
+function renderLiveTrace(trace, running) {
+  if (!Array.isArray(trace) || trace.length === 0) return ''
+  // 归并 tool_call 与 tool_result 便于清爽展示
+  const resultMap = new Map()
+  for (const item of trace) {
+    if (item.type === 'tool_result' && item.callId) {
+      resultMap.set(item.callId, item)
+    }
+  }
+  const rows = []
+  for (const item of trace) {
+    if (item.type === 'tool_call') {
+      const res = resultMap.get(item.callId)
+      const isDone = Boolean(res)
+      const isBlocked = Boolean(res?.blocked)
+      const cls = isBlocked ? 'blocked' : (item.isPluginTool ? 'plugin' : '')
+      const stateBadge = isBlocked
+        ? '<span class="trace-status fail">BLOCKED</span>'
+        : isDone
+        ? '<span class="trace-status ok">OK</span>'
+        : '<span class="trace-status run">RUN</span>'
+      rows.push(`
+        <div class="trace-row ${cls}">
+          <div class="trace-head">
+            <span class="trace-tool tabular">${esc(item.tool)}</span>
+            ${item.summary ? `<span class="trace-args">${esc(item.summary)}</span>` : ''}
+            ${stateBadge}
+          </div>
+          ${res?.summary && isBlocked ? `<div class="trace-note fail">${esc(res.summary)}</div>` : ''}
+        </div>
+      `)
+    } else if (item.type === 'source_sync') {
+      const gOk = item.guard?.ok !== false
+      const pOk = item.policy?.ok !== false
+      rows.push(`
+        <div class="trace-row sync ${gOk && pOk ? '' : 'blocked'}">
+          <div class="trace-head">
+            <span class="trace-tool tabular">SOURCE SYNC</span>
+            <span class="trace-args">源码已实时同步至左栏（${esc(item.tool || 'edit')}）</span>
+            <span class="trace-status ${gOk && pOk ? 'ok' : 'fail'}">${gOk && pOk ? 'SYNC' : 'GATE'}</span>
+          </div>
+        </div>
+      `)
+    } else if (item.type === 'thinking') {
+      rows.push(`<div class="trace-thought">${esc(item.text)}</div>`)
+    } else if (item.type === 'assistant_text' || item.type === 'session_end') {
+      if (item.text || item.summary) {
+        rows.push(`<div class="trace-summary">${esc(item.text || item.summary)}</div>`)
+      }
+    } else if (item.type === 'error') {
+      rows.push(`<div class="trace-note fail">${esc(item.message)}</div>`)
+    }
+  }
+  if (!rows.length) return ''
+  return `
+    <div class="live-trace-box">
+      <div class="live-trace-head">
+        ${running ? '<span class="spinner" aria-hidden="true"></span>' : '<span class="env-dot ok" aria-hidden="true"></span>'}
+        <span>${running ? 'DSH 实时工具流（直播中）' : '最近一次 DSH 实时工具流'}</span>
+        <span class="tabular trace-count">${rows.length} 步</span>
+      </div>
+      <div class="live-trace-list">${rows.slice(-14).join('')}</div>
+    </div>
+  `
+}
+
+function renderWatchBar(state, watchInfo) {
+  if (!state?.linkedDir) return ''
+  const meta = watchInfo?.studioMeta
+  const metaText = meta
+    ? `VTO R${meta.round ?? 0} · 台账 ${meta.ledgerTotal ?? 0}（未闭 ${meta.ledgerOpen ?? 0}）`
+    : '等待外部 DSH 改动自动同步'
+  return `
+    <div class="watch-banner">
+      <div class="watch-banner-top">
+        <span class="live-dot-pulse pine" aria-hidden="true"></span>
+        <strong>实时监听本地目录</strong>
+        <button class="quiet-inline-btn" data-watch-sync type="button">立即同步</button>
+      </div>
+      <div class="watch-path tabular" title="${esc(state.linkedDir)}">${esc(state.linkedDir)}</div>
+      <div class="gate-meta">${esc(metaText)}</div>
+    </div>
+  `
+}
+
 export function render(
   container,
   state,
   roundIndex,
-  { onJumpLine, mode = 'dsh', busy = false, instruction = '', onInstructionChange, onRunFix, liveProgress = null } = {}
+  {
+    onJumpLine,
+    mode = 'dsh_live',
+    busy = false,
+    liveRunning = false,
+    liveTrace = [],
+    watchInfo = null,
+    instruction = '',
+    onInstructionChange,
+    onRunFix,
+    onSyncWatch,
+    liveProgress = null,
+  } = {}
 ) {
   if (!container) return
   const rounds = state?.rounds || []
@@ -259,8 +356,11 @@ export function render(
     ? `cite ${guard.counts.cites} · label ${guard.counts.labels} · ref ${guard.counts.refs} · cap ${guard.counts.captions}`
     : '引用与标签完整'
 
+  const watchHtml = renderWatchBar(state, watchInfo)
+  const liveTraceHtml = renderLiveTrace(liveTrace, liveRunning)
+
   const progressHtml =
-    liveProgress && liveProgress.active
+    !liveRunning && liveProgress && liveProgress.active
       ? `
         <div class="live-progress-box" role="status" aria-live="polite">
           <div class="live-progress-head">
@@ -282,9 +382,9 @@ export function render(
             type="text"
             maxlength="160"
             value="${esc(instruction)}"
-            placeholder="可选：输入本轮排版指令（回车执行，留空自动修错）"
+            placeholder="可选：输入给 DSH 的实时排版目标（回车启动，留空自动修至满分）"
             aria-label="向 DSH 下达自定义排版指令"
-            ${busy ? 'disabled' : ''}
+            ${busy || liveRunning ? 'disabled' : ''}
           />
         </div>
       `
@@ -292,6 +392,7 @@ export function render(
 
   container.innerHTML = `
     <div class="audit-flow">
+      ${watchHtml}
       ${progressHtml}
       <!-- 1. 质量分与诊断扣分 -->
       <section class="section-block">
@@ -356,13 +457,14 @@ export function render(
         </div>
       </section>
 
-      <!-- 3. 闭环拦截与修复实录 -->
+      <!-- 3. DSH 实时工具流与闭环实录 -->
       <section class="section-block">
         <div class="eyebrow">
-          <span>DECISION LOG</span>
+          <span>LIVE AGENT &amp; DECISION LOG</span>
           <span class="tabular">${(round.events || []).length} 条记录</span>
         </div>
         ${intentHtml}
+        ${liveTraceHtml}
         ${renderEvents(round.events, { mode })}
       </section>
 
@@ -386,10 +488,15 @@ export function render(
       if (typeof onInstructionChange === 'function') onInstructionChange(intentInput.value)
     })
     intentInput.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' && !busy && typeof onRunFix === 'function') {
+      if (ev.key === 'Enter' && !busy && !liveRunning && typeof onRunFix === 'function') {
         ev.preventDefault()
         onRunFix()
       }
     })
+  }
+
+  const syncBtn = container.querySelector('[data-watch-sync]')
+  if (syncBtn && typeof onSyncWatch === 'function') {
+    syncBtn.addEventListener('click', () => onSyncWatch())
   }
 }
