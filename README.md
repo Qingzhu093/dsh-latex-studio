@@ -7,14 +7,20 @@
 
 **dsh-latex-studio** 是面向 **DeepSeek Harness (DSH)** 生态的 MiKTeX 原生 LaTeX 编译诊断与 **视觉排版优化（Visual Typesetting Optimization, VTO）** 闭环插件。
 
-通过 **10 个原生工具**、**3 套自注册操作技能** 与 **图形化配置面板**，它把「本地多趟编译 → 结构化错误行号解析 → 逐页渲染看图 → 18 类版面缺陷诊断 → 受限源码修复 → 多重门禁复核与快照回滚」做成了可复现的工程闭环；同时正在向 **`v0.5.0` Companion Workbench** 演进，提供基于 Python 与零构建 Web UI 的可视化伴生排版工作台。
+通过 **10 个原生工具**、**3 套自注册操作技能**、**图形化配置面板** 与 **Python 伴生协作工作台（`v0.7.1`）**，它把「本地多趟编译 → 结构化错误行号解析 → 逐页渲染看图 → 18 类版面缺陷诊断 → 受限源码修复 → 多重门禁复核与快照回滚 → 实时可视化对话协作」做成了可复现的工程闭环。
 
 > **快速文档导航**：
 > [架构全景 `ARCHITECTURE.md`](./ARCHITECTURE.md) ·
+> [队友测试/文书/PPT 交接手册 `TEAM_HANDOFF.md`](./TEAM_HANDOFF.md) ·
 > [演进路线图 `ROADMAP.md`](./ROADMAP.md) ·
 > [共享知识库 `agent_kb/`](./agent_kb/README.md) ·
-> [协作指南 `CONTRIBUTING.md`](./CONTRIBUTING.md) ·
-> [变更日志 `CHANGELOG.md`](./CHANGELOG.md)
+> [协作指南 `CONTRIBUTING.md`](./CONTRIBUTING.md)
+
+### 伴生工作台实拍预览（`v0.7.1`）
+
+| 左源码 + 中 PDF 校样台 + 右原生 DSH 多轮对话 | 原稿 vs 修订版卷帘对比 + 独立「诊断与门禁」 |
+| :---: | :---: |
+| ![三栏工作台与原生多轮DSH对话](./docs/assets/workbench-wide-chat.png) | ![卷帘对比与诊断门禁](./docs/assets/workbench-curtain-gates.png) |
 
 ---
 
@@ -35,21 +41,21 @@
 
 ## 2. 核心特性与架构演进
 
-### 当前稳定基线（`v0.4.5` · DSH 原生插件）
-- 🖥️ **MiKTeX 原生、零运行时依赖**：编译引擎、参考文献工具与 Poppler/Ghostscript 本地页图后端全部复用本地 MiKTeX，插件本体零外部运行时依赖。
-- 🔄 **智能双路编译驱动**：有 Perl 时优先使用 `latexmk` 享受 `.fls` 依赖追踪；缺失时自动回落内置多趟驱动（按需穿插 `bibtex`/`biber`/`makeindex` 直至 `.aux` 指纹收敛）。
-- 🛡️ **内容保全与原子写盘**：`vto_fix` 默认 `apply:false` 仅给 Diff 预览；真写前先备份至 `backups/rN/`，写后立刻过 Guard/Policy 校验，失败自动回滚。
-- 📋 **跨轮次缺陷台账**：持久化在 `.latex-studio/state.json`，验证门禁自动识别回归项并降级 verdict。
-- 🔒 **本地优先与隐私闸门（`uploadScope`）**：页图渲染默认全本地完成，`uploadScope` 默认为 `external-only`，严防未发表手稿未经授权外发。
-- ⚙️ **完整图形化配置页**：内置 `lib/client.js` 浏览器半，在 DSH 插件管理面板实时编辑 17 个 `.volatile()` 字段并热保存。
+### 当前已达成基线（`v0.4.5` 插件内核 + `v0.7.1` 伴生工作台）
 
-### 正在推进的下一里程碑（`v0.5.0` · Companion Workbench）
-在不破坏 `v0.4.5` 零依赖插件本体与全部 149 项单测的前提下，项目正在通过 GitHub 多人协作推进 `v0.5.0`：给插件配一个**能演示的网页工作台**（详见 [`ROADMAP.md`](./ROADMAP.md) 与 [`任务卡`](./agent_kb/05_task_cards.md)）：
-- **网页工作台（MVP）**：Python FastAPI 服务 + 零构建网页，通过一个很小的 `bridge/bridge.mjs` 复用现有 `lib/core/*` 的编译、页图渲染与安全检查；
-- **看得见的安全检查**：每次"修一轮"都能看到修改了哪几行（Diff）、Guard/Policy 是否拦截了偷懒写法，以及一个规则明确的质量分；
-- **前后对比与回滚**：拖动滑块对比修改前后的页图，一键回滚到任意一轮。
+#### 一、DSH 原生插件本体（`lib/` · 零运行时依赖 · 150 项单测全绿）
+- **MiKTeX 原生、零运行时依赖**：编译引擎、参考文献工具与 Poppler/Ghostscript 本地页图后端全部复用本地 MiKTeX，插件本体零外部运行时依赖。
+- **智能双路编译驱动**：有 Perl 时优先使用 `latexmk` 享受 `.fls` 依赖追踪；缺失时自动回落内置多趟驱动（按需穿插 `bibtex`/`biber`/`makeindex` 直至 `.aux` 指纹收敛）。
+- **内容保全与原子写盘**：`vto_fix` 默认 `apply:false` 仅给 Diff 预览；真写前先备份至 `backups/rN/`，写后立刻过 Guard/Policy 校验，失败自动回滚。
+- **跨轮次缺陷台账**：持久化在 `.latex-studio/state.json`，验证门禁自动识别回归项并降级 verdict。
+- **本地优先与隐私闸门（`uploadScope`）**：页图渲染默认全本地完成，`uploadScope` 默认为 `external-only`，严防未发表手稿未经授权外发。
+- **完整图形化配置页**：内置 `lib/client.js` 浏览器半，在 DSH 插件管理面板实时编辑 17 个 `.volatile()` 字段并热保存。
 
-点击页图跳源码（SyncTeX）、修订 PDF（latexdiff）、双栏空洞检测、DSH 面板联动等进阶能力保留在长期规划中。
+#### 二、Python 伴生可视化工作台（`workbench/` + `bridge/bridge.mjs`）
+- **VSCode LaTeX Workshop 风格三栏协作**：左栏支持源码行号诊断、Diff 审阅与 `Ctrl+S` 在线编辑重编译；中栏专注高清 PDF 校样、原稿卷帘对比、历史版本快照恢复与真实 PDF 导出；右栏将 **`DSH 对话`** 与 **`诊断与门禁`** 彻底解耦。
+- **原生 `--session-id` 多轮 DSH 对话与 SSE 实时同步**：直接驱动本机已挂载插件的 `dsh` 进程，保持跨轮记忆上下文，完整渲染 Markdown 回复与可折叠插件工具调用流；DSH 修改源码或完成编译的瞬间，左栏源码与中栏 PDF 自动同步刷新。
+- **外部本地目录双向联动**：支持直接挂载电脑里的论文文件夹，与 **DSH Desktop** 或终端 CLI 实时联动同步（取消挂载绝不删除原文件）。
+- **开放模板导入与多场景覆盖**：支持安全上传任意外部 `.tex` / `.zip` 模板包（防 Zip-Slip、自动探测入口、兼容 GB18030），并内置中文 `ctexart` / IEEE 双栏 / 英文 `article` 三套常用 LaTeX 模板导入与断网保底离线演示。
 
 ---
 
@@ -132,7 +138,7 @@
 | **MiKTeX** | **必需** | 提供编译引擎、bib 工具、Poppler/Ghostscript 渲染组件以及 `synctex`/`latexdiff` | `winget install MiKTeX.MiKTeX` |
 | **Strawberry Perl** | 推荐 | 激活 `latexmk` 依赖追踪与加速（缺失时自动回落内置多趟驱动） | `winget install StrawberryPerl.StrawberryPerl` |
 | **chktex** | 可选 | LaTeX 源码语法风格静态检查 | `mpm --install=chktex` |
-| **Python 3.11+** | `v0.5` 可选 | 仅在启用 Companion Workbench 伴生可视化工作台时需要 | `winget install Python.Python.3.12` |
+| **Python 3.10+** | 工作台必需 | 启动伴生可视化工作台（可用 `workbench/setup_venv.ps1` 一键建虚拟环境） | `winget install Python.Python.3.12` |
 
 ### 4.2 首次一键配置与插件安装
 
@@ -143,8 +149,9 @@ powershell -ExecutionPolicy Bypass -File tools\setup-latex-stack.ps1
 # 2. 打包并安装注册至本机 DSH desktop profile（完成后请重启 DSH）
 node tools/install.mjs
 
-# 3. 运行健康自检（期望 verdict: HEALTHY）
-node tools/doctor.mjs
+# 4. 一键初始化并启动 Python 伴生可视化工作台（http://127.0.0.1:8765）
+pwsh -NoProfile -ExecutionPolicy Bypass -File workbench\setup_venv.ps1
+.\.venv\Scripts\python.exe workbench\app.py
 ```
 
 也可直接在 DSH 对话框中发送：*“我刚装好 dsh-latex-studio 插件，请帮我检查并一次性配置好所需的全部环境。”*，Agent 会自动通过 `latex_doctor` 引导完成全套配置。
@@ -181,33 +188,30 @@ node tools/doctor.mjs
 
 ```text
 dsh-latex-studio/
-├── README.md                   # 项目门面、快速上手与工具/配置速查
-├── ARCHITECTURE.md             # 完整系统架构书（v0.4.5 现状全解 + v0.5 演进架构）
-├── ROADMAP.md                  # 版本演进路线图与多协作者并行 Workstream 规划
+├── README.md                   # 项目门面、快速上手、实拍预览与工具/配置速查
+├── ARCHITECTURE.md             # 完整系统架构书（DSH 插件内核 + v0.7.1 伴生工作台全解）
+├── TEAM_HANDOFF.md             # 面向小组队友的测试验收、Word 文档与 20 分钟 PPT 交接手册
+├── ROADMAP.md                  # 版本演进记录与课程交付收尾里程碑
 ├── CONTRIBUTING.md             # GitHub 协作规范、AI 辅助开发规约与本地门禁
 ├── CHANGELOG.md                # 版本变更记录
+├── bridge/bridge.mjs           # Node ↔ Python 薄桥接 CLI（复用 lib/core/* 编译/门禁/审计）
+├── demos/                      # 3 套实测演示样例（wide_table / chinese_ctex / ieee_twocol）
+├── workbench/                  # Python FastAPI 伴生工作台后端、虚拟环境脚本与零构建 Web 前端
+│   ├── setup_venv.ps1          #   一键创建 .venv 与安装依赖脚本
+│   ├── app.py                  #   FastAPI 主服务（REST API + SSE 实时流 + 静态托管）
+│   ├── live_session.py         #   原生 dsh --session-id 多轮对话引擎 + 外部目录实时监听
+│   ├── fixer.py / scoring.py   #   DSH 探测与修复调度 + 确定性质量打分与 Unified Diff
+│   ├── project_io.py           #   安全 .tex/.zip 导入（防 Zip-Slip、GB18030、入口识别）
+│   ├── templates_catalog.py    #   中文 ctexart / IEEE 双栏 / 英文 article 可编译模板库
+│   ├── tests/                  #   Python 单元测试套件（scoring / fixer / project_io）
+│   └── web/                    #   零构建瑞士校样台前端（HTML + CSS + 原生 ES Modules）
 ├── agent_kb/                   # 面向无上下文贡献者与 AI Coding Agent 的纯文本知识库
-│   ├── README.md               #   知识库索引与按角色上下文加载清单
-│   ├── 01_paperfit_methodology.md   # PaperFit 论文方法学、18-ID 全表与双轨评分体系
-│   ├── 02_core_modules_reference.md # v0.4.5 全部模块与真实导出函数纯文本手册
-│   ├── 03_environment_and_gotchas.md# 本机工具链实测事实与 Windows/DSH 踩坑录
-│   └── 04_workbench_contracts.md    # v0.5 Companion Workbench 冻结接口契约
-├── .github/                    # GitHub Issue / PR 协作模板
-├── docs/                       # 内核维护者文档（INTERFACES / DEVELOPMENT / ACCEPTANCE / upstream）
+├── docs/                       # 维护者文档与实拍截图资产（docs/assets/*.png）
 ├── lib/                        # 插件核心代码（零运行时依赖）
-│   ├── index.js                #   DSH 宿主入口与 Schema 注册
-│   ├── client.js               #   DSH 插件面板配置页（lazy-CJS 工厂）
-│   ├── config.js               #   DEFAULTS 与 volatile 解包单一真源
-│   ├── core/                   #   14 个纯 Node ESM 内核模块（零 DSH 依赖）
-│   ├── tools/                  #   DSH 工具接入层（daily.js / vto.js）
-│   ├── data/                   #   6 份 PaperFit 规则与模板 JSON 资产
-│   └── vendor/                 #   旧宿主 Schemastery pre-volatile 兼容兜底
 ├── skills/                     # 随包自注册的 3 套操作技能（latex-daily / vto-loop / fix-catalog）
-├── test/                       # 12 个测试集、149 项自动化单测（node:test）
+├── test/                       # 12 个测试集、150 项自动化单测（node:test）
 ├── tools/                      # doctor / install / build-preview / verify-package / setup 脚本
-├── locale/                     # 中英双语展示元数据
-├── cordis.patch.yml            # DSH 插件 Patch 声明（不携带 config 默认值）
-└── THIRD_PARTY_NOTICES.md      # 第三方开源许可与归属声明
+└── locale/                     # 中英双语展示元数据
 ```
 
 ---
@@ -215,12 +219,11 @@ dsh-latex-studio/
 ## 7. 质量保证、测试与参与贡献
 
 ```powershell
-# 运行全量单测（聚合入口，要求 0 failed, 0 skipped）
+# 运行插件全量单测（150 项用例，要求 0 failed, 0 skipped）
 npm test
 
-# 按关键字运行子集测试
-node test/run-all.mjs vto
-node test/run-all.mjs docs
+# 运行 Python 伴生工作台单元测试
+.\.venv\Scripts\python.exe -m pytest workbench\tests -v
 
 # 运行环境与部署自检
 node tools/doctor.mjs
@@ -229,7 +232,7 @@ node tools/doctor.mjs
 npm run verify:package
 ```
 
-欢迎通过 GitHub Issue 与 Pull Request 参与共建，尤其是 `v0.5.0` Companion Workbench 的各条并行 Workstream。提交前请阅读 [`CONTRIBUTING.md`](./CONTRIBUTING.md) 并按 [`agent_kb/`](./agent_kb/README.md) 对齐接口契约。
+当前核心代码已封板，团队正在推进测试验收、项目文档与 20 分钟汇报 PPT 收尾工作，请直接查阅 [`TEAM_HANDOFF.md`](./TEAM_HANDOFF.md) 认领任务。
 
 ---
 

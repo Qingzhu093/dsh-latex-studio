@@ -5,5 +5,9 @@ tools/_p0/
 .latex-studio/
 _review-run/
 workbench/runs/
+workbench/projects/
+.venv/
+venv/
 __pycache__/
+*.pyc
 .pytest_cache/

@@ -1,8 +1,8 @@
 # Architecture — `dsh-latex-studio`
 
-> 本文档面向所有首次接触本仓库的开发者、贡献者与 AI 协作者。无需提前阅读任何源码，通读本文即可完整掌握：**项目要解决的核心问题、方法学依据、当前 `v0.4.5` 插件系统的全量模块与数据流、安全与状态不变量、已知局限，以及 `v0.5` Companion Workbench 的演进架构。**
+> 本文档面向所有首次接触本仓库的开发者、小组队友、贡献者与 AI 协作者。无需提前阅读任何源码，通读本文即可完整掌握：**项目要解决的核心问题、方法学依据、DSH 插件内核（`v0.4.5+`，150 项单测）的全量模块与安全不变量，以及已真实落地的 Python 伴生协作工作台（`v0.7.1`）完整架构、数据流与实测验证指标。**
 >
-> 若需要论文原文精读、函数级模块规格或冻结的 API JSON 契约，请参阅配套知识库 [`agent_kb/`](./agent_kb/README.md)。
+> 若需要测试清单、Word 课程文档写作蓝图或 20 分钟 PPT 剧本，请直接参阅 [`TEAM_HANDOFF.md`](./TEAM_HANDOFF.md)；若需要论文原文精读或函数级参考，请参阅 [`agent_kb/`](./agent_kb/README.md)。
 
 ---
 
@@ -198,66 +198,101 @@ sequenceDiagram
 
 ---
 
-## 4. 现行架构的诚实边界与演进动机
+## 4. 伴生可视化工作台架构（`v0.7.1` 已落地实现）
 
-结合内部维护记录与独立代码审阅（详见仓库审阅记录与 `docs/DEVELOPMENT.md`），当前 `v0.4.5` 存在四个明确的结构性短板，也直接决定了下一阶段 `v0.5` 的架构演进方向：
+早期的纯插件形态（`v0.4.5`）虽然已具备完整的 MiKTeX 多趟编译与 VTO 双门禁闭环，但在课堂演示与真实写作中存在「工具调用黑盒运行」的短板——用户无法直观看见 DSH 每一轮对源码的实时改动、编译前后 PDF 页面的像素差异以及 Guard/Policy 安全门禁的拦截过程。
 
-1. **交互可观测性不足（“黑盒运行”）**：当前前端仅提供 17 字段配置表单，缺乏面向人类用户的可视化工作台——开发者与论文作者无法直观查看多轮编译日志、页图变化、缺陷台账收敛轨迹、源码 Diff 补丁与门禁拦截过程。
-2. **台账的确定性边界偏弱**：在单会话模式下，缺陷台账（`defects[]`）主要由同一被考核模型自行声明，缺乏独立于模型之外的程序化量化指标（如 PaperFit 论文 §5.1.2 定义的 5 维确定性 `Program Score`）。
-3. **双栏视觉空洞机检缺位**：原 `0.2.0` 的纯 JS 图像检测因算法脆弱且误判页码于 `0.3.0` 移除；而 PaperFit 官方已提供成熟的 Python/OpenCV 实现（`detect_column_void.py`），在纯 Node 环境下无法直接复用。
-4. **源码与渲染页缺少双向精准定位与学术修订视图**：本地 MiKTeX 已原生具备 `synctex.exe` 与 `latexdiff.exe`，但目前编译链尚未开启 `-synctex=1`，也未暴露页面 ↔ 源码双向跳转与红删蓝增修订 PDF 能力。
+为此，我们在保持 `lib/` 插件本体 **零运行时依赖、150 项单测全绿** 的前提下，构建了 **Python Sidecar / Companion Workbench（伴生可视化工作台，`v0.7.1`）**：
 
----
-
-## 5. 演进架构：`v0.5` Companion Workbench（伴生可视化工作台）
-
-> **范围说明（务必先读）**：本节描述的是**长期方向**。`v0.5.0` 实际只交付其中的最小可演示版本（MVP）：网页 + FastAPI + 两个命令的桥接脚本 + 预设补丁回放，**不包含**下文提到的 SyncTeX、latexdiff、A5 空洞机检、5 维评分、DSH 文件监听联动。准确的范围与任务分工以 [ROADMAP.md](./ROADMAP.md) 和 [agent_kb/05_task_cards.md](./agent_kb/05_task_cards.md) 为准，接口以 [agent_kb/04_workbench_contracts.md](./agent_kb/04_workbench_contracts.md) 为准。
-
-为了在不破坏 `dsh-latex-studio` 零依赖插件本体的前提下补齐上述四个短板，`v0.5` 引入 **Sidecar / Companion Workbench（伴生工作台）** 架构：
-
-- **插件本体（`lib/`）保持轻量纯净**：仅做两处无侵入微增强——① `compile.js` 支持可选 `-synctex=1`；② `lib/client.js` 顶部新增轻量化「Workbench 在线状态与跳转入口」卡片。原有 10 个工具、3 个技能、17 个配置项与 149 项单测完全保持向后兼容，npm 发布白名单不受污染。
-- **桥接层（`bridge/bridge.mjs`）**：约 60 行薄 CLI 包装器，直接调用 `lib/core/*` 并向 stdout 输出单行标准 JSON，避免用 Python 重复造轮子。
-- **Python 伴生服务层（`workbench/`，FastAPI）**：
-  - 共享监听 `<project>/.latex-studio/`，实现 **双模式运行**：
-    - **DSH 联动模式**：当用户在 DSH 会话中驱动 Agent 调用插件工具时，伴生服务实时感知 `.latex-studio/` 文件变更并同步投影到 Web 工作台；
-    - **独立直驱模式**：用户可直接在 Web 界面触发编译、多轮 Sense–Act–Verify 闭环、补丁审阅、回滚与离线回放（Demo Mode）。
-  - 补齐 Python 生态优势模块：PaperFit 5 维确定性 `Program Score`、复用官方 MIT `detect_column_void.py`（A5 空洞检测）、封装本机 `synctex.exe`（PDF 点击 ↔ 源码精确跳行，借鉴 `LaTeX2Layout`）与 `latexdiff.exe`（学术审稿级修订 PDF）、以及可控缺陷注入器（借鉴 PaperFit-Bench Table 2）。
-- **零构建可视化前端（`workbench/web/`）**：
-  - 采用 **HTML + Tailwind CSS + 原生 ES Modules**，融合 GitHub 成熟 MIT 组件（`CodeMirror` 编辑器、`rtfpessoa/diff2html` 源码红绿并排审阅、`sneas/img-comparison-slider` 修复前后页图卷帘对比），借鉴 `papilot` / `byotex-ai` 交互范式，在一屏内完整可视化 PaperFit 的跨轮状态机 $S_t = (x_t, \ell_t, P_t, I_t, D_t, H_t, a_t)$。
+### 4.1 总体系统拓扑
 
 ```mermaid
 flowchart LR
-    subgraph DSH["DSH 宿主"]
-        Agent["DSH Agent (10 Tools)"]
-        CfgUI["lib/client.js (+Workbench入口)"]
+    subgraph DSH["DeepSeek Harness (DSH) 生态"]
+        CLI["本机 dsh CLI (--profile headless)<br/>原生 --session-id 多轮上下文"]
+        Desktop["DSH Desktop / 外部终端 CLI"]
     end
 
-    subgraph Core["dsh-latex-studio 核心 (Node ESM)"]
-        LibCore["lib/core/* (零重写复用)"]
-        Bridge["bridge/bridge.mjs"]
-        WorkDir[".latex-studio/ 共享工作区"]
+    subgraph Plugin["DSH 原生插件内核 (lib/ · 零运行时依赖)"]
+        Tools["10 个原生工具 + 3 套技能包"]
+        Core["lib/core/* (compile / logparse / render / guard / policy / lint / bib)"]
+        Bridge["bridge/bridge.mjs (383 行 CLI 薄桥接)"]
     end
 
-    subgraph PySidecar["Python Companion Service (workbench/)"]
-        FastAPI["app.py (REST + 静态托管 + 状态监听)"]
-        Metrics["metrics_tools.py (Program Score / A5 / SyncTeX / Latexdiff)"]
-        Runner["vto_runner.py (多轮闭环 + 独立视觉评分 + 离线回放)"]
+    subgraph PyBackend["Python 伴生服务 (workbench/ · FastAPI)"]
+        App["app.py (REST API + SSE + 静态托管 + r0 自愈)"]
+        Live["live_session.py (多轮会话通道 + 外部目录实时监听)"]
+        IO["project_io.py + templates_catalog.py<br/>(.tex/.zip 安全导入 + 3 套可编译模板)"]
+        Logic["scoring.py + fixer.py + progress.py<br/>(确定性评分 + Diff + DSH 探测/离线回放)"]
     end
 
-    subgraph WebUI["零构建伴生前端 (workbench/web/)"]
-        UI["顶栏时间轴 + CodeMirror/diff2html + 页图/卷帘/修订PDF + 门禁台账 + Doctor抽屉"]
+    subgraph WebUI["零构建瑞士校样台前端 (workbench/web/ · ES Modules)"]
+        Left["左栏：源码行号诊断 / Diff / Ctrl+S 编辑"]
+        Mid["中栏：实时 PDF 校样 / 原稿卷帘对比 / 版本快照与导出"]
+        Right["右栏双标签：DSH 原生多轮对话 | 独立诊断与门禁"]
     end
 
-    Agent --> LibCore
-    LibCore <--> WorkDir
-    CfgUI -.->|"状态探测与快捷入口"| FastAPI
-    FastAPI <-->|"实时同步"| WorkDir
-    FastAPI --> Metrics
-    FastAPI --> Runner
-    Runner --> Bridge
-    Bridge --> LibCore
-    WebUI <-->|"冻结 JSON HTTP 契约"| FastAPI
+    CLI <-->|"挂载插件工具调用"| Tools
+    Tools --> Core
+    Desktop <-->|"直接读写外部论文目录"| Live
+    Live <-->|"NDJSON 流 (--json -)"| CLI
+    App --> Live
+    App --> IO
+    App --> Logic
+    App -->|"子进程 JSON 协议"| Bridge
+    Bridge -->|"零重写复用"| Core
+    WebUI <-->|"HTTP JSON + EventSource SSE"| App
 ```
+
+### 4.2 Python 后端模块与核心数据结构（`workbench/`）
+
+整套 Python 服务仅依赖 `fastapi`、`uvicorn`（与测试用的 `pytest`），全部核心逻辑拆分为职责单一的 8 个模块（总计约 3,300 行含单测）：
+
+| 模块文件 | 代码规模 | 核心职责与关键算法/数据结构 |
+| :--- | :---: | :--- |
+| `workbench/app.py` | ~1,265 行 | FastAPI 主服务、REST/SSE 路由、版本检查点归档（`runs/<sample>/rounds/rN/`）、防前端模块缓存中间件（`Cache-Control: no-store`）、`r0` 原稿页图丢失自愈保护 |
+| `workbench/live_session.py` | ~765 行 | `_ChatChannel` 与 `LiveDshSessionManager`：维护持久化多轮对话 `chat.json` 与 `--session-id` 续聊（旧 ID 失效自动降级重建）；实时解析 DSH NDJSON 事件流并通过线程安全 `queue.Queue` 广播 SSE；`_classify_tool_result()` 精准区分真实 Guard/Policy 门禁拦截与普通参数重试；另含 `watch_linked_directory_sse()` 实现外部本机目录实时同步 |
+| `workbench/fixer.py` | ~436 行 | 探测本机 DSH CLI 实际可执行文件（直接调用 `DeepSeek Harness.exe --expose-internals cli.js` 规避 Windows `cmd.exe` 多行截断与编码坑）；支持断网保底的离线预设补丁回放与环境变量 LLM 扩展 |
+| `workbench/templates_catalog.py` | ~283 行 | 内置中文课程/数模论文（`ctexart` + XeLaTeX）、IEEE 双栏会议/期刊（`IEEEtran`）、标准英文报告（`article`）3 套开箱即编译 LaTeX 模板及特殊字符安全转义 |
+| `workbench/project_io.py` | ~164 行 | 零额外依赖 Base64 `.tex`/`.zip` 导入引擎：防 Zip-Slip 路径穿越、拒绝符号链接、限制文件大小/数量、单层顶目录自动剥壳、GB18030/UTF-8 编码兼容、`main.tex` 主入口启发式探测 |
+| `workbench/bridge_client.py` | ~74 行 | 子进程调用 `node bridge/bridge.mjs` 的类型安全薄封装（支持 `doctor`、`compile`、`check`、`audit` 四条命令） |
+| `workbench/progress.py` | ~70 行 | 线程安全阶段进度追踪器（按工程隔离记录实时编译与自检阶段耗时） |
+| `workbench/scoring.py` | ~48 行 | 确定性 100 分制质量打分器（编译失败、缺失引用、超页数预算、`Overfull \hbox` 逐项扣分与明细）+ 标准 Unified Diff 生成 |
+
+### 4.3 关键接口契约（HTTP + SSE）
+
+| 接口路径 | 方法 | 用途 |
+| :--- | :---: | :--- |
+| `/api/doctor` | `GET` | 探测本机 DSH CLI（版本与插件挂载状态）、MiKTeX 引擎、`latexmk` 与 Poppler/Ghostscript |
+| `/api/samples` / `/api/state` | `GET` | 获取示例/导入/本地挂载工程清单，以及指定工程的历史版本与诊断状态 |
+| `/api/compile` | `POST` | VSCode LaTeX Workshop 逻辑：首次建立 `v0` 基线，已有工作区直接重编当前源码并保留历史对话 |
+| `/api/chat/send` / `/api/chat/stream/{sample}` | `POST` / `GET (SSE)` | 发送多轮对话指令并实时流式接收思考、插件工具调用、`source_sync` 源码同步与 `checkpoint` PDF 刷新 |
+| `/api/chat/history/{sample}` / `/api/chat/stop/{sample}` / `/api/chat/reset/{sample}` | `GET` / `POST` | 拉取持久化聊天记录、中止生成或开启新上下文会话 |
+| `/api/edit` / `/api/rollback` | `POST` | 源码在线编辑（强制过 Guard/Policy 门禁后重编译，支持 `Ctrl+S`）与任意版本回滚 |
+| `/api/projects/import` / `/api/projects/from-template` / `/api/projects/attach-dir` | `POST` | 上传 `.tex`/`.zip`、选用内置 LaTeX 模板导入、或直接连接本机论文目录（配合 `/api/watch/stream/{sample}` 双向实时联动） |
+| `/api/export/{sample}/pdf` / `/api/export/{sample}/tex` | `GET` | 导出指定版本编译生成的真实 `.pdf` 与 `.tex` 文件 |
+
+### 4.4 零构建前端交互范式（`workbench/web/`）
+
+前端完全采用原生 HTML + CSS + ES Modules（总计约 4,200 行，无需 Node 打包构建，支持 `?v=0.7.1` 版本戳防缓存），遵循「瑞士学术校样台」60-30-10 极简设计规范（暖纸灰 `#F4F2EC` / `#FAF9F5` + 炭墨 `#1A1A1D` + 唯一点缀校对朱红 `#C43D29`，全站零 Emoji 图标）：
+
+- **宽屏三栏（`>= 1480px`）**：左栏源码工作区（源码/Diff/编辑） + 中栏实时 PDF 校样台主角（底部单行页码、版本下拉、对比原稿卷帘、导出 PDF） + 右栏双标签（`DSH 对话` | `诊断与门禁`）；
+- **紧凑笔记本屏（`< 1480px`）**：自动收敛为 62% 中栏 PDF 主角 + 38% 右侧三标签（`DSH 对话` | `诊断与门禁` | `源码`），顶栏保持 54px 单行不折行。
+
+---
+
+## 5. 已完成的实机验证与工程数据基准
+
+以下均为本机实盘运行记录（Windows + MiKTeX + `dsh 0.2.2-rc.5` + Python 3.14），可直接作为项目文档与 PPT 的客观实验数据：
+
+1. **插件内核回归测试**：`npm test` **150 / 150 全绿**（含修复 `lib/tools/vto.js` `sectionAt()` 未识别 `\end{abstract}` 与中文/通用章节标题的回归测试），`npm run verify:package` 通过，已在 `desktop` 与 `headless` 双 profile 实盘部署生效。
+2. **Python 单元测试与 44 项真实 HTTP 压测**：`workbench/tests/` 全量通过；44 项端到端 HTTP 压测 **44 / 44 PASS**（覆盖中英双语 + IEEE 双栏样例、3 套模板转义、5 类 Policy + 4 类 Guard + 语法错误自动回退、复杂多文件 `.sty`+`\input`+PNG+`.bib` ZIP 包、GB18030 编码及 8 类安全恶意载荷）。
+3. **两轮真实本机 DSH 多轮连续对话实测**：
+   - 第 1 轮排查修复 `wide_table` 超宽表格与超长公式：DSH 自主调用 `read → edit → latex_build → latex_lint`，首次编译发现残余溢出后主动读 `.log` 二次精修，实时推送 4 次源码同步与 2 次 PDF 检查点，质量分从 **`80 → 100`**，安全红牌误报 **`0`** 次；
+   - 再次点击「编译 PDF」完整保留 `100` 分源码与聊天记录；
+   - 第 2 轮复用同一 `sessionId` 续聊修改第 1 节标题并追问上一轮改法：DSH 准确复述上一轮修改明细并实时同步源码与 PDF（保持 `100` 分）。
+4. **外部本地目录联动实测**：通过 `/api/projects/attach-dir` + SSE `/api/watch/stream/{sample}` 挂载独立目录，外部 `dsh` CLI 执行改稿编译后工作台自动捕获 `.latex-studio/state.json`、`source_sync` 与 `100` 分检查点，且取消挂载绝不删除外部原文件。
+5. **双视口真实浏览器验收（`1520×920` & `1180×840`）**：宽屏三栏、工具流展开、原稿卷帘对比、LaTeX 模板导入、环境检测弹窗与紧凑屏三标签切换全部通过；控制台 **`0 error`**，网络 **`0` 个 `4xx/5xx`**。
 
 ---
 
@@ -265,9 +300,10 @@ flowchart LR
 
 | 文档 | 面向读者 | 核心内容 |
 | :--- | :--- | :--- |
-| [README.md](./README.md) | 所有用户与初访者 | 项目简介、快速安装、环境一键配置、使用示例、10 工具与 17 配置项速查 |
-| [ARCHITECTURE.md](./ARCHITECTURE.md) | 架构理解者与新协作者 | **本文档**：全局问题定义、设计不变量、v0.4.5 现状全解与 v0.5 演进蓝图 |
-| [ROADMAP.md](./ROADMAP.md) | 项目维护者与贡献者 | 版本演进里程碑、v0.5 6 条并行 Workstream 认领与验收标准 |
-| [CONTRIBUTING.md](./CONTRIBUTING.md) | GitHub 协作者 | 分支模型、Commit/PR 规范、AI 辅助开发上下文加载规约、本地门禁命令 |
-| [agent_kb/](./agent_kb/README.md) | 新贡献者 & AI Coding Agent | 论文精读、全量模块纯文本手册、环境踩坑实录与冻结接口契约 |
-| [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md) | 插件内核维护者 | 原有 v0.4.x 详细开发记录、维护配方、历史决策与已知债列表 |
+| [README.md](./README.md) | 所有用户与初访者 | 项目简介、高清实拍预览、一键环境初始化、10 工具与 17 配置项速查 |
+| [ARCHITECTURE.md](./ARCHITECTURE.md) | 架构理解者与文书作者 | **本文档**：全局问题定义、设计不变量、插件内核全解与 `v0.7.1` 伴生工作台完整架构及实测数据 |
+| [TEAM_HANDOFF.md](./TEAM_HANDOFF.md) | 小组队友（必读） | 测试验收清单、Word 课程文档与 Excel 分工表写作蓝图、20 分钟 PPT 逐页剧本与实拍图索引 |
+| [ROADMAP.md](./ROADMAP.md) | 项目维护者与贡献者 | 已达成的 `v0.4.5`–`v0.7.1` 里程碑回溯与课程交付收尾计划 |
+| [CONTRIBUTING.md](./CONTRIBUTING.md) | GitHub 协作者 | 分支模型、Commit/PR 规范、本地门禁命令 |
+| [agent_kb/](./agent_kb/README.md) | 深入研究者 | PaperFit 论文精读、全量模块纯文本手册与 Windows/DSH 踩坑实录 |
+| [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md) | 插件内核维护者 | 早期 v0.4.x 详细开发记录与维护配方 |
